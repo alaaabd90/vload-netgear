@@ -1,0 +1,45 @@
+{
+  "log": {
+    "level": "debug"
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "local",
+        "tag": "bootstrap-local"
+      },
+      {
+        "type": "https",
+        "tag": "dns-remote",
+        "server": "freedns.controld.com",
+        "server_port": 443,
+        "path": "/p2",
+        "domain_resolver": "bootstrap-local",
+        "detour": "proxy"
+      },
+      {
+        "type": "https",
+        "tag": "dns-direct",
+        "server": "freedns.controld.com",
+        "server_port": 443,
+        "path": "/p2",
+        "domain_resolver": "bootstrap-local"
+      }
+    ],
+    "final": "dns-remote",
+    "strategy": "ipv4_only"
+  },
+  "route": {
+    "final": "proxy",
+    "default_domain_resolver": "dns-direct",
+    "rules": []
+  },
+  "vload": {
+    "fake_dns": true,
+    "traffic_sniffing": "static-quic",
+    "prefer_bbr": true
+  },
+  "connection": {
+    "mode": "lan"
+  }
+}

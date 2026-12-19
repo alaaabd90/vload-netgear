@@ -1,0 +1,39 @@
+--- a/common/dialer/bbr_other.go
++++ b/common/dialer/bbr_other.go
+@@ -1,4 +1,4 @@
+-//go:build !windows
++//go:build !windows && !linux
+ 
+ package dialer
+ 
+--- /dev/null
++++ b/common/dialer/bbr_linux.go
+@@ -0,0 +1,28 @@
++//go:build linux
++
++package dialer
++
++import (
++	"github.com/sagernet/sing/common/control"
++	"golang.org/x/sys/unix"
++	"net"
++	"os"
++	"strings"
++	"syscall"
++)
++
++// Match Android's per-socket preference. Unsupported kernels retain their
++// current algorithm; never alter the router's global TCP sysctls.
++var preferBBRControl control.Func = func(network, address string, conn syscall.RawConn) error {
++	if !preferBBREnabled.Load() || os.Getenv("VLOAD_PREFER_BBR") == "0" || !strings.HasPrefix(network, "tcp") {
++		return nil
++	}
++	host, _, _ := net.SplitHostPort(address)
++	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
++		return nil
++	}
++	_ = conn.Control(func(fd uintptr) { _ = unix.SetsockoptString(int(fd), unix.IPPROTO_TCP, unix.TCP_CONGESTION, "bbr") })
++	return nil
++}
++
++func reportCongestion(net.Conn) {}

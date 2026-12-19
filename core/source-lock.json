@@ -1,0 +1,79 @@
+{
+  "desktop_baseline": "1f0e8d54598d5184a584bc543ce112c402c05347",
+  "android_sni_reference": "d599de4027c7a02d16b001c368f1f8766b764909",
+  "modules": {
+    "sing-box": {
+      "commit": "f6cb87ed1f44ea25a1af189acd40a55833ead310",
+      "url": "https://github.com/alaaabd90/sing-box-vload.git",
+      "patches": [
+        {
+          "file": "sing-box-windows-1.14.9.patch",
+          "sha256": "dfa954ecc8204899fd0ff91c7992edec10d7cd8f0b27fdab2aff1ea5c48a5a98"
+        }
+      ]
+    },
+    "sing-mux": {
+      "commit": "da51a031cbf808628dfbbca11272440ab61ae4e3",
+      "url": "https://github.com/alaaabd90/sing-mux-vload.git",
+      "patches": [
+        {
+          "file": "sing-mux-windows-1.14.9.patch",
+          "sha256": "6338e4a94ee403c162ac4624caae8472e3852854444fd71b4098a3c2cb20a60e"
+        }
+      ]
+    },
+    "sing-vmess": {
+      "commit": "f97239c0f17eb5f86b032be7631c423fd543227b",
+      "url": "https://github.com/sagernet/sing-vmess.git",
+      "patches": [
+        {
+          "file": "sing-vmess-windows-1.14.9.patch",
+          "sha256": "6682aa09531e91b35537595e799b9a6e45761038212c38cbfaf8b9dd1b559fa3"
+        }
+      ]
+    },
+    "yamux": {
+      "commit": "17017e907efcfb40ef55c8e52ca6149d676375c7",
+      "url": "https://github.com/hashicorp/yamux.git",
+      "patches": [
+        {
+          "file": "yamux-incremental-receive.patch",
+          "sha256": "344da54c0722c4ed5c3a29f13a75a8bb11e7d14298d851beca401ec9b0b403f7"
+        },
+        {
+          "file": "yamux-ping-rtt.patch",
+          "sha256": "9f629ae6a65e743d910d9c61c5882d9a3ad7085e2ddbbb5cc43f4b4249b092d1"
+        },
+        {
+          "file": "yamux-fixed-size-test-reads.patch",
+          "sha256": "2bc32d35b8a262d3deee865bc7c50de7005b683ee4c834e9229428199549f83b"
+        },
+        {
+          "file": "yamux-upload-stability.patch",
+          "sha256": "a5e7ade5c8d8f525878bf7ef81942a1a17a8fb8cb8d17a7d44ad9e050f9b645e"
+        },
+        {
+          "file": "yamux-adaptive-window.patch",
+          "sha256": "d02abf7697c6fca4583420294dcb169300e7fc076dc6344eff1654be925b494e"
+        },
+        {
+          "file": "yamux-adaptive-lifecycle.patch",
+          "sha256": "072490c5ff76a08a35704e2b708b7199db946eff1a0e6e77b31cba59c6715e74"
+        },
+        {
+          "file": "yamux-rtt-recovery.patch",
+          "sha256": "6eac5ee3b7946fbe8f3c0d6cf03c81b1fc5737226682fff53f67a835e2d5beb2"
+        },
+        {
+          "file": "yamux-rtt-drain-probe.patch",
+          "sha256": "c7654abcf97a62975b27c9cfcbbe8a41c81dd288567c7df5b70e76146ce43c76"
+        }
+      ]
+    },
+    "sing-runtime": {
+      "commit": "46da6330808e12e899f799b22ad5011112f02650",
+      "url": "https://github.com/sagernet/sing.git",
+      "patches": []
+    }
+  }
+}

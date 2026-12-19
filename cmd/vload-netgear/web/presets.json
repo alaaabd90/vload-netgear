@@ -1,0 +1,487 @@
+{
+  "reality": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "vless",
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "packet_encoding": "xudp",
+        "tls": {
+          "enabled": true,
+          "server_name": "real-server.example.invalid",
+          "utls": {
+            "enabled": true,
+            "fingerprint": "chrome"
+          },
+          "reality": {
+            "enabled": true,
+            "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "short_id": "0123456789abcdef"
+          }
+        }
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    }
+  },
+  "ws-sni": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "vless",
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "packet_encoding": "xudp",
+        "tls": {
+          "enabled": true,
+          "server_name": "real-server.example.invalid",
+          "insecure": false,
+          "snispoof": {
+            "fake_enabled": true,
+            "fake_sni": "api.twitter.com",
+            "fake_ttl": 6,
+            "fake_auto_ttl": true,
+            "fake_delay_ms": 10,
+            "strategy": "auto",
+            "fragment_size": 128,
+            "delay_ms": 10,
+            "require_ech": false,
+            "discover_cloudflare": true,
+            "max_candidates": 8,
+            "attempt_timeout_ms": 3000,
+            "total_timeout_ms": 15000,
+            "retry_after_seconds": 60,
+            "diagnostics": true,
+            "candidate_ips": []
+          }
+        },
+        "transport": {
+          "type": "ws",
+          "path": "/REPLACE_WITH_WS_PATH",
+          "headers": {
+            "Host": "real-server.example.invalid"
+          }
+        },
+        "multiplex": {
+          "enabled": false,
+          "protocol": "yamux",
+          "padding": true,
+          "max_connections": 2,
+          "min_streams": 2
+        }
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    }
+  },
+  "vless": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "vless",
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "packet_encoding": "xudp",
+        "tls": {
+          "enabled": true,
+          "server_name": "vpn.example.invalid"
+        }
+      }
+    ]
+  },
+  "vmess": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "vmess",
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "security": "auto",
+        "tls": {
+          "enabled": true,
+          "server_name": "vpn.example.invalid"
+        }
+      }
+    ]
+  },
+  "trojan": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "trojan",
+        "password": "REPLACE_PASSWORD",
+        "tls": {
+          "enabled": true,
+          "server_name": "vpn.example.invalid"
+        }
+      }
+    ]
+  },
+  "shadowsocks": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "shadowsocks",
+        "method": "chacha20-ietf-poly1305",
+        "password": "REPLACE_PASSWORD"
+      }
+    ]
+  },
+  "anytls": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "anytls",
+        "password": "REPLACE_PASSWORD",
+        "tls": {
+          "enabled": true,
+          "server_name": "vpn.example.invalid"
+        }
+      }
+    ]
+  },
+  "hysteria": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "hysteria",
+        "auth_str": "REPLACE_PASSWORD",
+        "up_mbps": 10,
+        "down_mbps": 50,
+        "tls": {
+          "enabled": true,
+          "server_name": "vpn.example.invalid"
+        }
+      }
+    ]
+  },
+  "hysteria2": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "hysteria2",
+        "password": "REPLACE_PASSWORD",
+        "tls": {
+          "enabled": true,
+          "server_name": "vpn.example.invalid"
+        }
+      }
+    ]
+  },
+  "tuic": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "tuic",
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "password": "REPLACE_PASSWORD",
+        "congestion_control": "cubic",
+        "tls": {
+          "enabled": true,
+          "server_name": "vpn.example.invalid"
+        }
+      }
+    ]
+  },
+  "ssh": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 22,
+        "type": "ssh",
+        "user": "REPLACE_USER",
+        "password": "REPLACE_PASSWORD"
+      }
+    ]
+  },
+  "socks": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "socks",
+        "version": "5",
+        "username": "REPLACE_USER",
+        "password": "REPLACE_PASSWORD"
+      }
+    ]
+  },
+  "http": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "http",
+        "username": "REPLACE_USER",
+        "password": "REPLACE_PASSWORD",
+        "tls": {
+          "enabled": true,
+          "server_name": "vpn.example.invalid"
+        }
+      }
+    ]
+  },
+  "snell": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "snell",
+        "version": 4,
+        "psk": "REPLACE_PASSWORD"
+      }
+    ]
+  },
+  "shadowtls": {
+    "log": {
+      "level": "warn"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "type": "shadowsocks",
+        "tag": "proxy",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "method": "chacha20-ietf-poly1305",
+        "password": "REPLACE_INNER_PASSWORD",
+        "detour": "shadowtls"
+      },
+      {
+        "tag": "shadowtls",
+        "server": "vpn.example.invalid",
+        "server_port": 443,
+        "type": "shadowtls",
+        "version": 3,
+        "password": "REPLACE_PASSWORD",
+        "tls": {
+          "enabled": true,
+          "server_name": "vpn.example.invalid"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,2410 @@
+diff --git a/client.go b/client.go
+index e6ea21f..497953e 100644
+--- a/client.go
++++ b/client.go
+@@ -3,9 +3,12 @@ package mux
+ import (
+ 	"context"
+ 	"net"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
++	"time"
+ 
++	"github.com/hashicorp/yamux"
+ 	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/bufio"
+ 	E "github.com/sagernet/sing/common/exceptions"
+@@ -13,8 +16,6 @@ import (
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing/common/x/list"
+-
+-	"github.com/hashicorp/yamux"
+ )
+ 
+ type Client struct {
+@@ -26,39 +27,19 @@ type Client struct {
+ 	maxStreams     int
+ 	padding        bool
+ 	access         sync.Mutex
+-	connections    list.List[*clientSession]
++	closed         bool
++	connections    list.List[abstractSession]
++	pending        *pendingSession
+ 	brutal         BrutalOptions
++	trafficPools   [2]*Client
++	growthWait     time.Duration
++	setupDuration  atomic.Int64
++	opening        atomic.Int32
++	reserved       map[abstractSession]int
++	active         map[abstractSession]int
+ 	closeIdle      atomic.Bool
+ }
+ 
+-type clientSession struct {
+-	abstractSession
+-	element *list.Element[*clientSession]
+-	streams int
+-	waiters int
+-	ready   chan struct{}
+-	err     error
+-	cancel  context.CancelFunc
+-}
+-
+-func (s *clientSession) IsClosed() bool {
+-	return s.abstractSession != nil && s.abstractSession.IsClosed()
+-}
+-
+-func (s *clientSession) CanTakeNewRequest() bool {
+-	return s.abstractSession == nil || s.abstractSession.CanTakeNewRequest()
+-}
+-
+-func (s *clientSession) Close() error {
+-	if s.abstractSession == nil {
+-		if s.cancel != nil {
+-			s.cancel()
+-		}
+-		return nil
+-	}
+-	return s.abstractSession.Close()
+-}
+-
+ type keepSessionKey struct{}
+ 
+ func ContextWithKeepSession(ctx context.Context) context.Context {
+@@ -70,6 +51,15 @@ func keepSessionFromContext(ctx context.Context) bool {
+ 	return keep
+ }
+ 
++type pendingSession struct {
++	done   chan struct{}
++	cancel context.CancelFunc
++	once   sync.Once
++	failed atomic.Bool
++}
++
++func (p *pendingSession) finish() { p.once.Do(func() { close(p.done) }) }
++
+ type Options struct {
+ 	Dialer         N.Dialer
+ 	Logger         logger.Logger
+@@ -88,6 +78,56 @@ type BrutalOptions struct {
+ }
+ 
+ func NewClient(options Options) (*Client, error) {
++	client, err := newSingleClient(options)
++	if err != nil {
++		return nil, err
++	}
++	// Reserve a bounded part of the existing budget for web and DNS ports.
++	// Do not multiply a one-connection limit or Brutal's configured rate.
++	if options.MaxConnections >= 2 && !options.Brutal.Enabled {
++		webBudget := options.MaxConnections / 4
++		if webBudget < 1 {
++			webBudget = 1
++		}
++		if webBudget > 4 {
++			webBudget = 4
++		}
++		webOptions, peerOptions := options, options
++		webOptions.MaxConnections = webBudget
++		peerOptions.MaxConnections = options.MaxConnections - webBudget
++		client.trafficPools[0], _ = newSingleClient(webOptions)
++		client.trafficPools[1], _ = newSingleClient(peerOptions)
++		// Give a new web transport a bounded opportunity to take a cold
++		// request burst. Immediate reuse otherwise strands every long-lived
++		// stream on the first transport and leaves the new one idle.
++		if webBudget > 1 {
++			client.trafficPools[0].growthWait = 200 * time.Millisecond
++		}
++	}
++	return client, nil
++}
++
++// WebDNSDestination classifies ports, not applications or content. Encrypted
++// bulk downloads on web ports still share the web pool; this is not link QoS.
++func WebDNSDestination(destination M.Socksaddr) bool {
++	switch destination.Port {
++	case 53, 80, 443, 853:
++		return true
++	default:
++		return false
++	}
++}
++func (c *Client) trafficClient(destination M.Socksaddr) *Client {
++	if c.trafficPools[0] == nil {
++		return c
++	}
++	if WebDNSDestination(destination) {
++		return c.trafficPools[0]
++	}
++	return c.trafficPools[1]
++}
++
++func newSingleClient(options Options) (*Client, error) {
+ 	client := &Client{
+ 		dialer:         options.Dialer,
+ 		logger:         options.Logger,
+@@ -119,221 +159,340 @@ func NewClient(options Options) (*Client, error) {
+ func (c *Client) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	switch N.NetworkName(network) {
+ 	case N.NetworkTCP:
+-		stream, err := c.openStream(ctx)
++		stream, remoteError, err := c.trafficClient(destination).openStream(ctx, destination.Port != 53 && destination.Port != 853)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		conn := &clientConn{Conn: stream, destination: destination}
++		conn := &clientConn{Conn: stream, destination: destination, remoteError: remoteError}
+ 		if c.protocol == ProtocolH2Mux || c.protocol == ProtocolYAMux {
+ 			return &clientConnWithCloseWrite{clientConn: conn}, nil
+ 		}
+ 		return conn, nil
+ 	case N.NetworkUDP:
+-		stream, err := c.openStream(ctx)
++		stream, remoteError, err := c.trafficClient(destination).openStream(ctx, false)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+ 		extendedConn := bufio.NewExtendedConn(stream)
+-		return &clientPacketConn{AbstractConn: extendedConn, conn: extendedConn, destination: destination}, nil
++		return &clientPacketConn{AbstractConn: extendedConn, conn: extendedConn, destination: destination, remoteError: remoteError}, nil
+ 	default:
+ 		return nil, E.Extend(N.ErrUnknownNetwork, network)
+ 	}
+ }
+ 
+ func (c *Client) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+-	stream, err := c.openStream(ctx)
++	stream, remoteError, err := c.trafficClient(destination).openStream(ctx, false)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	extendedConn := bufio.NewExtendedConn(stream)
+-	return &clientPacketAddrConn{AbstractConn: extendedConn, conn: extendedConn, destination: destination}, nil
++	return &clientPacketAddrConn{AbstractConn: extendedConn, conn: extendedConn, destination: destination, remoteError: remoteError}, nil
+ }
+ 
+-func (c *Client) openStream(ctx context.Context) (net.Conn, error) {
++func (c *Client) openStream(ctx context.Context, allowGrowthWait bool) (net.Conn, func(string), error) {
++	c.opening.Add(1)
++	defer c.opening.Add(-1)
+ 	var (
+-		session *clientSession
++		session abstractSession
+ 		stream  net.Conn
+ 		err     error
+ 	)
+ 	for attempts := 0; attempts < 2; attempts++ {
+-		err = ctx.Err()
+-		if err != nil {
+-			return nil, err
+-		}
+-		session, err = c.offer(ctx)
++		session, err = c.offerWithGrowth(ctx, allowGrowthWait)
+ 		if err != nil {
+ 			continue
+ 		}
+ 		stream, err = session.Open()
++		c.access.Lock()
++		if err == nil {
++			if c.active == nil {
++				c.active = make(map[abstractSession]int)
++			}
++			c.active[session]++
++		}
++		c.access.Unlock()
++		c.releaseReservation(session)
+ 		if err != nil {
+-			c.releaseStream(session, false)
+ 			continue
+ 		}
+ 		break
+ 	}
+ 	if err != nil {
+-		return nil, err
++		return nil, nil, err
++	}
++	// A panel reload can leave the physical mux connection alive after the
++	// old DNS router shuts down. Retire only that session, not the entire pool.
++	// Ordinary per-destination DNS failures must not churn healthy tunnels.
++	remoteError := func(message string) {
++		if message == "dns router closed" || strings.HasSuffix(message, ": dns router closed") {
++			session.Close()
++		}
+ 	}
+ 	keepSession := keepSessionFromContext(ctx)
+ 	onClose := func() {
+-		c.releaseStream(session, keepSession)
++		c.access.Lock()
++		c.active[session]--
++		if c.active[session] == 0 {
++			delete(c.active, session)
++		}
++		c.access.Unlock()
++		if c.closeIdle.Load() && !keepSession {
++			c.CloseIdleConnections()
++		}
+ 	}
+ 	if yamuxStream, ok := stream.(*yamux.Stream); ok {
+-		return &yamuxWrapStream{Stream: yamuxStream, onClose: onClose}, nil
++		return &yamuxWrapStream{Stream: yamuxStream, onClose: onClose}, remoteError, nil
+ 	}
+ 	if c.protocol == ProtocolH2Mux {
+ 		wrapped := newWrapStreamCloseWrite(stream)
+ 		wrapped.onClose = onClose
+-		return wrapped, nil
++		return wrapped, remoteError, nil
+ 	}
+-	return &wrapStream{Conn: stream, onClose: onClose}, nil
++	return &wrapStream{Conn: stream, onClose: onClose}, remoteError, nil
+ }
+ 
+-func (c *Client) offer(ctx context.Context) (*clientSession, error) {
+-	c.access.Lock()
+-	var sessions []*clientSession
+-	for element := c.connections.Front(); element != nil; {
+-		if element.Value.IsClosed() {
+-			element.Value.Close()
+-			element.Value.element = nil
+-			nextElement := element.Next()
+-			c.connections.Remove(element)
+-			element = nextElement
++func (c *Client) offer(ctx context.Context) (abstractSession, error) {
++	session, err := c.offerWithGrowth(ctx, true)
++	if err == nil {
++		c.releaseReservation(session)
++	}
++	return session, err
++}
++
++func (c *Client) offerWithGrowth(ctx context.Context, allowGrowthWait bool) (abstractSession, error) {
++	// A single request gets one growth budget, even if several sequential
++	// physical handshakes complete while the pool is expanding.
++	var growthDeadline time.Time
++	for {
++		if err := ctx.Err(); err != nil {
++			return nil, err
++		}
++		c.access.Lock()
++		if c.closed {
++			c.access.Unlock()
++			return nil, net.ErrClosed
++		}
++		session, needNew := c.availableSession()
++		if !needNew {
++			c.reserveLocked(session)
++			c.access.Unlock()
++			return session, nil
++		}
++		if pending := c.pending; pending != nil {
++			c.access.Unlock()
++			// An existing usable session can serve requests while another
++			// physical connection is being established.
++			if session != nil {
++				if !c.waitForGrowth(ctx, pending, session, allowGrowthWait, &growthDeadline) {
++					if err := ctx.Err(); err != nil {
++						return nil, err
++					}
++					return c.reserveAvailable(session), nil
++				}
++				continue
++			}
++			select {
++			case <-ctx.Done():
++				return nil, ctx.Err()
++			case <-pending.done:
++				continue
++			}
++		}
++		// The shared handshake belongs to the pool, including its first
++		// connection. A hedged request losing on another radio must not
++		// cancel setup for every waiter and strand this healthy path cold.
++		// Reset and offerNew's existing timeout still cancel the handshake.
++		growthCtx := context.WithoutCancel(ctx)
++		dialCtx, cancel := context.WithCancel(growthCtx)
++		pending := &pendingSession{done: make(chan struct{}), cancel: cancel}
++		c.pending = pending
++		c.access.Unlock()
++
++		if session != nil {
++			go c.finishPending(dialCtx, pending)
++			if !c.waitForGrowth(ctx, pending, session, allowGrowthWait, &growthDeadline) {
++				if err := ctx.Err(); err != nil {
++					return nil, err
++				}
++				return c.reserveAvailable(session), nil
++			}
+ 			continue
+ 		}
+-		sessions = append(sessions, element.Value)
+-		element = element.Next()
++		type result struct {
++			session abstractSession
++			err     error
++		}
++		ready := make(chan result, 1)
++		go func() { s, e := c.finishPending(dialCtx, pending); ready <- result{s, e} }()
++		select {
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		case completed := <-ready:
++			if err := ctx.Err(); err != nil {
++				return nil, err
++			}
++			if completed.err != nil {
++				return nil, completed.err
++			}
++			return c.reserveAvailable(completed.session), nil
++		}
+ 	}
+-	session := c.selectSession(sessions)
+-	if session == nil {
+-		session = c.offerNew(ctx)
++}
++
++// Reservations cover the gap between selecting a tunnel and Open registering
++// the stream. Concurrent requests must see those streams when choosing a pool.
++func (c *Client) releaseReservation(session abstractSession) {
++	c.access.Lock()
++	c.reserved[session]--
++	if c.reserved[session] == 0 {
++		delete(c.reserved, session)
+ 	}
+-	if session.abstractSession != nil {
+-		session.streams++
+-		c.access.Unlock()
+-		return session, nil
++	c.access.Unlock()
++}
++func (c *Client) reserveLocked(session abstractSession) {
++	if c.reserved == nil {
++		c.reserved = make(map[abstractSession]int)
+ 	}
+-	session.waiters++
++	c.reserved[session]++
++}
++func (c *Client) reserveAvailable(fallback abstractSession) abstractSession {
++	c.access.Lock()
++	defer c.access.Unlock()
++	// Growth may have completed while this request waited. Re-select under
++	// the lock instead of sending all timed-out waiters to their old tunnel.
++	session, _ := c.availableSession()
++	if session == nil {
++		session = fallback
++	}
++	c.reserveLocked(session)
++	return session
++}
++func (c *Client) reserve(session abstractSession) abstractSession {
++	c.access.Lock()
++	c.reserveLocked(session)
+ 	c.access.Unlock()
++	return session
++}
++func (c *Client) streamCount(session abstractSession) int {
++	return session.NumStreams() + c.reserved[session]
++}
++
++func (c *Client) waitForGrowth(ctx context.Context, pending *pendingSession, session abstractSession, allow bool, deadline *time.Time) bool {
++	// UDP includes QUIC and DNS. Neither it nor small TCP bursts should wait
++	// behind speculative pool growth when an existing tunnel has capacity.
++	// Keep growth waiting for busy TCP bursts so long downloads still spread.
++	threshold := 2 * c.minStreams
++	if threshold < 8 {
++		threshold = 8
++	}
++	if !allow || session.NumStreams()+int(c.opening.Load()) < threshold || c.growthWait == 0 {
++		return false
++	}
++	// A fixed short wait crowds streams onto the first tunnel when TLS/SNI
++	// setup is slower. Learn from completed handshakes, but bound the delay
++	// so an unavailable new tunnel cannot indefinitely block a healthy one.
++	wait := c.growthWait
++	if measured := time.Duration(c.setupDuration.Load()) * 2; measured > wait {
++		wait = measured
++	}
++	if wait > 3*time.Second {
++		wait = 3 * time.Second
++	}
++	if deadline.IsZero() {
++		*deadline = time.Now().Add(wait)
++	}
++	wait = time.Until(*deadline)
++	if wait <= 0 {
++		return false
++	}
++	timer := time.NewTimer(wait)
++	defer timer.Stop()
+ 	select {
+-	case <-session.ready:
++	case <-pending.done:
++		return !pending.failed.Load()
+ 	case <-ctx.Done():
+-		c.releaseWaiter(session)
+-		return nil, ctx.Err()
++		return false
++	case <-timer.C:
++		return false
+ 	}
+-	if session.err != nil {
+-		return nil, session.err
++}
++
++func (c *Client) finishPending(ctx context.Context, pending *pendingSession) (abstractSession, error) {
++	// Never hold the pool mutex across DNS, TLS or protocol handshakes.
++	started := time.Now()
++	session, err := c.offerNew(ctx)
++	pending.cancel()
++	c.access.Lock()
++	stale := c.closed || c.pending != pending
++	if !stale {
++		c.pending = nil
++		if err == nil {
++			c.setupDuration.Store(int64(time.Since(started)))
++			c.connections.PushBack(session)
++		}
+ 	}
+-	return session, nil
++	c.access.Unlock()
++	pending.failed.Store(err != nil || stale)
++	pending.finish()
++	if stale {
++		if session != nil {
++			session.Close()
++		}
++		return nil, context.Canceled
++	}
++	return session, err
+ }
+ 
+-func (c *Client) selectSession(sessions []*clientSession) *clientSession {
++// availableSession is called with access held. The second result requests
++// growth of the pool; the first may still be usable while growth is pending.
++func (c *Client) availableSession() (abstractSession, bool) {
++
++	var sessions []abstractSession
++	for element := c.connections.Front(); element != nil; {
++		if element.Value.IsClosed() {
++			element.Value.Close()
++			nextElement := element.Next()
++			c.connections.Remove(element)
++			element = nextElement
++			continue
++		}
++		sessions = append(sessions, element.Value)
++		element = element.Next()
++	}
+ 	if c.brutal.Enabled {
+ 		if len(sessions) > 0 {
+-			return sessions[0]
++			return sessions[0], false
+ 		}
+-		return nil
++		return nil, true
+ 	}
+-	session := common.MinBy(common.Filter(sessions, func(it *clientSession) bool {
+-		return it.CanTakeNewRequest()
+-	}), func(it *clientSession) int {
+-		return it.streams + it.waiters
+-	})
++	session := common.MinBy(common.Filter(sessions, abstractSession.CanTakeNewRequest), c.streamCount)
+ 	if session == nil {
+-		return nil
++		return nil, true
+ 	}
+-	numStreams := session.streams + session.waiters
++	numStreams := c.streamCount(session)
+ 	if numStreams == 0 {
+-		return session
++		return session, false
+ 	}
+ 	if c.maxConnections > 0 {
+ 		if len(sessions) >= c.maxConnections || numStreams < c.minStreams {
+-			return session
++			return session, false
+ 		}
+ 	} else {
+ 		if c.maxStreams > 0 && numStreams < c.maxStreams {
+-			return session
++			return session, false
+ 		}
+ 	}
+-	return nil
+-}
+-
+-func (c *Client) releaseWaiter(session *clientSession) {
+-	c.access.Lock()
+-	if session.abstractSession != nil {
+-		c.access.Unlock()
+-		c.releaseStream(session, false)
+-		return
+-	}
+-	if session.waiters == 0 {
+-		c.access.Unlock()
+-		return
++	// A configured stream limit is a hard cap. minStreams only controls
++	// when to grow the pool and must not block reuse during a slow dial.
++	if c.maxStreams > 0 && numStreams >= c.maxStreams {
++		return nil, true
+ 	}
+-	session.waiters--
+-	if session.waiters > 0 {
+-		c.access.Unlock()
+-		return
+-	}
+-	if session.element != nil {
+-		c.connections.Remove(session.element)
+-		session.element = nil
+-	}
+-	cancel := session.cancel
+-	c.access.Unlock()
+-	if cancel != nil {
+-		cancel()
+-	}
+-}
+-
+-func (c *Client) releaseStream(session *clientSession, keepSession bool) {
+-	c.access.Lock()
+-	session.streams--
+-	if session.streams > 0 || keepSession || !c.closeIdle.Load() {
+-		c.access.Unlock()
+-		return
+-	}
+-	if session.element != nil {
+-		c.connections.Remove(session.element)
+-		session.element = nil
+-	}
+-	c.access.Unlock()
+-	session.Close()
++	return session, true
+ }
+ 
+-func (c *Client) offerNew(ctx context.Context) *clientSession {
+-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), TCPTimeout)
+-	session := &clientSession{ready: make(chan struct{}), cancel: cancel}
+-	session.element = c.connections.PushBack(session)
+-	go func() {
+-		muxSession, err := c.dialSession(ctx)
+-		cancel()
+-		c.access.Lock()
+-		session.cancel = nil
+-		if session.element == nil || session.waiters == 0 {
+-			if session.element != nil {
+-				c.connections.Remove(session.element)
+-				session.element = nil
+-			}
+-			if err == nil {
+-				muxSession.Close()
+-			}
+-			session.err = net.ErrClosed
+-		} else if err != nil {
+-			c.connections.Remove(session.element)
+-			session.element = nil
+-			session.err = err
+-		} else {
+-			session.abstractSession = muxSession
+-			session.streams = session.waiters
+-		}
+-		session.waiters = 0
+-		close(session.ready)
+-		c.access.Unlock()
+-	}()
+-	return session
+-}
+-
+-func (c *Client) dialSession(ctx context.Context) (abstractSession, error) {
++func (c *Client) offerNew(ctx context.Context) (abstractSession, error) {
++	ctx, cancel := context.WithTimeout(ctx, TCPTimeout)
++	defer cancel()
+ 	conn, err := c.dialer.DialContext(ctx, N.NetworkTCP, Destination)
+ 	if err != nil {
+ 		return nil, err
+@@ -378,10 +537,8 @@ func (c *Client) dialSession(ctx context.Context) (abstractSession, error) {
+ 		return nil, err
+ 	}
+ 	if c.brutal.Enabled {
+-		stopClose := context.AfterFunc(ctx, func() {
+-			conn.Close()
+-		})
+-		err = c.brutalExchange(conn, session)
++		stopClose := context.AfterFunc(ctx, func() { conn.Close() })
++		err = c.brutalExchange(ctx, conn, session)
+ 		if !stopClose() {
+ 			err = ctx.Err()
+ 		}
+@@ -394,7 +551,7 @@ func (c *Client) dialSession(ctx context.Context) (abstractSession, error) {
+ 	return session, nil
+ }
+ 
+-func (c *Client) brutalExchange(sessionConn net.Conn, session abstractSession) error {
++func (c *Client) brutalExchange(ctx context.Context, sessionConn net.Conn, session abstractSession) error {
+ 	stream, err := session.Open()
+ 	if err != nil {
+ 		return err
+@@ -421,42 +578,74 @@ func (c *Client) brutalExchange(sessionConn net.Conn, session abstractSession) e
+ }
+ 
+ func (c *Client) Reset() {
++	c.reset(false)
++}
++
++// Reset permits reuse after a network change; Close is terminal. In particular,
++// cold waiters awakened by shutdown must not create replacement transports.
++func (c *Client) reset(closeClient bool) {
++	for _, pool := range c.trafficPools {
++		if pool != nil {
++			pool.reset(closeClient)
++		}
++	}
+ 	c.access.Lock()
+-	defer c.access.Unlock()
+-	for _, session := range c.connections.Array() {
+-		session.element = nil
+-		session.Close()
++	if closeClient {
++		c.closed = true
+ 	}
++	sessions := c.connections.Array()
+ 	c.connections.Init()
++	pending := c.pending
++	c.pending = nil
++	c.access.Unlock()
++	if pending != nil {
++		pending.failed.Store(true)
++		pending.cancel()
++		pending.finish()
++	}
++	for _, session := range sessions {
++		session.Close()
++	}
++}
++
++func (c *Client) Close() error {
++	c.reset(true)
++	return nil
+ }
+ 
++// Preserve Vload's shared setup and growth policy while supporting upstream's
++// explicit idle-session cleanup. Reservations protect in-flight stream opens.
+ func (c *Client) SetKeepIdleConnections(keep bool) {
+ 	c.closeIdle.Store(!keep)
++	for _, pool := range c.trafficPools {
++		if pool != nil {
++			pool.SetKeepIdleConnections(keep)
++		}
++	}
+ 	if !keep {
+ 		c.CloseIdleConnections()
+ 	}
+ }
+ 
+ func (c *Client) CloseIdleConnections() {
++	for _, pool := range c.trafficPools {
++		if pool != nil {
++			pool.CloseIdleConnections()
++		}
++	}
+ 	c.access.Lock()
+-	var closing []*clientSession
++	var closing []abstractSession
+ 	for element := c.connections.Front(); element != nil; {
+-		nextElement := element.Next()
++		next := element.Next()
+ 		session := element.Value
+-		if session.streams == 0 && session.waiters == 0 {
++		if c.active[session] == 0 && c.reserved[session] == 0 && session.NumStreams() == 0 {
+ 			c.connections.Remove(element)
+-			session.element = nil
+ 			closing = append(closing, session)
+ 		}
+-		element = nextElement
++		element = next
+ 	}
+ 	c.access.Unlock()
+ 	for _, session := range closing {
+ 		session.Close()
+ 	}
+ }
+-
+-func (c *Client) Close() error {
+-	c.Reset()
+-	return nil
+-}
+diff --git a/client_conn.go b/client_conn.go
+index f2b2575..d7904ec 100644
+--- a/client_conn.go
++++ b/client_conn.go
+@@ -18,6 +18,7 @@ type clientConn struct {
+ 	destination    M.Socksaddr
+ 	requestWritten bool
+ 	responseRead   bool
++	remoteError    func(string)
+ }
+ 
+ func (c *clientConn) NeedHandshake() bool {
+@@ -30,6 +31,9 @@ func (c *clientConn) readResponse() error {
+ 		return err
+ 	}
+ 	if response.Status == statusError {
++		if c.remoteError != nil {
++			c.remoteError(response.Message)
++		}
+ 		return E.New("remote error: ", response.Message)
+ 	}
+ 	return nil
+@@ -110,6 +114,7 @@ type clientPacketConn struct {
+ 	destination     M.Socksaddr
+ 	requestWritten  bool
+ 	responseRead    bool
++	remoteError     func(string)
+ 	readWaitOptions N.ReadWaitOptions
+ }
+ 
+@@ -123,6 +128,9 @@ func (c *clientPacketConn) readResponse() error {
+ 		return err
+ 	}
+ 	if response.Status == statusError {
++		if c.remoteError != nil {
++			c.remoteError(response.Message)
++		}
+ 		return E.New("remote error: ", response.Message)
+ 	}
+ 	return nil
+@@ -289,6 +297,7 @@ type clientPacketAddrConn struct {
+ 	destination     M.Socksaddr
+ 	requestWritten  bool
+ 	responseRead    bool
++	remoteError     func(string)
+ 	readWaitOptions N.ReadWaitOptions
+ }
+ 
+@@ -302,6 +311,9 @@ func (c *clientPacketAddrConn) readResponse() error {
+ 		return err
+ 	}
+ 	if response.Status == statusError {
++		if c.remoteError != nil {
++			c.remoteError(response.Message)
++		}
+ 		return E.New("remote error: ", response.Message)
+ 	}
+ 	return nil
+diff --git a/client_growth_test.go b/client_growth_test.go
+new file mode 100644
+index 0000000..28240cf
+--- /dev/null
++++ b/client_growth_test.go
+@@ -0,0 +1,179 @@
++package mux
++
++import (
++	"context"
++	M "github.com/sagernet/sing/common/metadata"
++	"io"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type delayedBurstDialer struct {
++	trafficDialer
++	delay time.Duration
++}
++
++func (d *delayedBurstDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	select {
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	case <-time.After(d.delay):
++	}
++	return d.trafficDialer.DialContext(ctx, network, destination)
++}
++
++// A finite burst must use new transports, not leave them idle behind a full one.
++func TestColdMuxBurstUsesNewTransports(t *testing.T)       { testColdMuxBurst(t, 100*time.Millisecond) }
++func TestSlowHandshakeBurstUsesNewTransports(t *testing.T) { testColdMuxBurst(t, 600*time.Millisecond) }
++func testColdMuxBurst(t *testing.T, delay time.Duration) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	var mu sync.Mutex
++	var counts []*atomic.Int32
++	done := make(chan struct{})
++	defer close(done)
++	go func() {
++		for {
++			conn, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			counter := new(atomic.Int32)
++			mu.Lock()
++			counts = append(counts, counter)
++			mu.Unlock()
++			go func() {
++				defer conn.Close()
++				req, err := ReadRequest(conn)
++				if err != nil {
++					return
++				}
++				session, err := newServerSession(conn, req.Protocol)
++				if err != nil {
++					return
++				}
++				defer session.Close()
++				for {
++					stream, err := session.Accept()
++					if err != nil {
++						return
++					}
++					counter.Add(1)
++					go func() { defer stream.Close(); ReadStreamRequest(stream); <-done }()
++				}
++			}()
++		}
++	}()
++	dialer := &delayedBurstDialer{trafficDialer: trafficDialer{address: listener.Addr().String()}, delay: delay}
++	client, err := NewClient(Options{Dialer: dialer, Protocol: "yamux", MaxConnections: 24, MinStreams: 4})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	var wg sync.WaitGroup
++	for i := 0; i < 32; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			conn, err := client.DialContext(ctx, "tcp", M.ParseSocksaddr("example.com:443"))
++			if err != nil {
++				t.Error(err)
++				return
++			}
++			if _, err = conn.Write([]byte{1}); err != nil {
++				t.Error(err)
++			}
++			<-done
++		}()
++	}
++	time.Sleep(4*delay + time.Second)
++	mu.Lock()
++	var occupancy []int32
++	for _, c := range counts {
++		occupancy = append(occupancy, c.Load())
++	}
++	mu.Unlock()
++	t.Logf("32 cold concurrent streams, configured 24 transports (web budget4): physical occupancy=%v", occupancy)
++	total := int32(0)
++	active := 0
++	for _, count := range occupancy {
++		total += count
++		if count > 0 {
++			active++
++		}
++		// Selection reservations briefly overlap registered streams until
++		// Open returns. Allow a two-stream scheduling skew around 16/16;
++		// MinStreams is a growth threshold, not a 16-stream hard cap.
++		if count > 18 {
++			t.Errorf("cold burst crowded one transport: %v", occupancy)
++		}
++	}
++	if total != 32 || active < 2 || len(occupancy) > 4 {
++		t.Errorf("incorrect burst allocation: %v", occupancy)
++	}
++}
++
++func TestWebGrowthWaitIsBounded(t *testing.T) {
++	d := &stalledPoolDialer{started: make(chan struct{})}
++	client, _ := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 24, MinStreams: 4})
++	defer client.Reset()
++	c := client.trafficClient(M.ParseSocksaddr("example.com:443"))
++	existing := &busyGrowthSession{}
++	c.connections.PushBack(existing)
++	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++	defer cancel()
++	start := time.Now()
++	got, err := c.offer(ctx)
++	if err != nil || got != existing || time.Since(start) > 500*time.Millisecond {
++		t.Fatalf("growth blocked healthy fallback: %v", err)
++	}
++}
++
++type busyGrowthSession struct{ availablePoolSession }
++
++func (*busyGrowthSession) NumStreams() int { return 16 }
++
++func TestWebGrowthWaitRespectsCancellation(t *testing.T) {
++	d := &stalledPoolDialer{started: make(chan struct{})}
++	client, _ := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 24, MinStreams: 4})
++	defer client.Reset()
++	c := client.trafficClient(M.ParseSocksaddr("example.com:443"))
++	c.connections.PushBack(&busyGrowthSession{})
++	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
++	defer cancel()
++	if _, err := c.offer(ctx); err != context.DeadlineExceeded {
++		t.Fatalf("cancelled request returned %v", err)
++	}
++}
++
++type failedGrowthDialer struct {
++	stalledPoolDialer
++	calls atomic.Int32
++}
++
++func (d *failedGrowthDialer) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
++	d.calls.Add(1)
++	return nil, io.ErrClosedPipe
++}
++func TestWebGrowthFailureReusesHealthySession(t *testing.T) {
++	d := new(failedGrowthDialer)
++	client, _ := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 24, MinStreams: 4})
++	defer client.Reset()
++	c := client.trafficClient(M.ParseSocksaddr("example.com:443"))
++	existing := &busyGrowthSession{}
++	c.connections.PushBack(existing)
++	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++	defer cancel()
++	got, err := c.offer(ctx)
++	if err != nil || got != existing || d.calls.Load() != 1 {
++		t.Fatalf("failed growth retried instead of reusing: %v calls=%d", err, d.calls.Load())
++	}
++}
+diff --git a/client_pool_test.go b/client_pool_test.go
+new file mode 100644
+index 0000000..c911f62
+--- /dev/null
++++ b/client_pool_test.go
+@@ -0,0 +1,157 @@
++package mux
++
++import (
++	"context"
++	"errors"
++	M "github.com/sagernet/sing/common/metadata"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type stalledPoolDialer struct {
++	started chan struct{}
++	once    sync.Once
++}
++
++type availablePoolSession struct{ closed atomic.Bool }
++
++func (*availablePoolSession) Open() (net.Conn, error)   { return nil, errors.New("unused") }
++func (*availablePoolSession) Accept() (net.Conn, error) { return nil, errors.New("unused") }
++func (*availablePoolSession) NumStreams() int           { return 4 }
++func (s *availablePoolSession) Close() error            { s.closed.Store(true); return nil }
++func (s *availablePoolSession) IsClosed() bool          { return s.closed.Load() }
++func (*availablePoolSession) CanTakeNewRequest() bool   { return true }
++
++func TestPoolHealthySessionAvailableDuringSlowGrowth(t *testing.T) {
++	d := &stalledPoolDialer{started: make(chan struct{})}
++	c, _ := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 2, MinStreams: 4})
++	existing := &availablePoolSession{}
++	c.connections.PushBack(existing)
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	done := make(chan struct{})
++	go func() { c.offer(ctx); close(done) }()
++	<-d.started
++	waiting, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
++	defer stop()
++	got, err := c.offer(waiting)
++	cancel()
++	<-done
++	if err != nil || got != existing {
++		t.Fatalf("healthy session blocked behind pool growth: %v", err)
++	}
++	c.Reset()
++	if !existing.closed.Load() {
++		t.Fatal("reset did not close existing session")
++	}
++}
++
++func (d *stalledPoolDialer) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
++	d.once.Do(func() { close(d.started) })
++	<-ctx.Done()
++	return nil, ctx.Err()
++}
++func (*stalledPoolDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return nil, errors.New("unused")
++}
++
++func TestPoolResetCancelsPendingDial(t *testing.T) {
++	d := &stalledPoolDialer{started: make(chan struct{})}
++	c, _ := NewClient(Options{Dialer: d, Protocol: "yamux"})
++	defer c.Reset()
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	done := make(chan struct{})
++	go func() { c.offer(ctx); close(done) }()
++	<-d.started
++	reset := make(chan struct{})
++	go func() { c.Reset(); close(reset) }()
++	select {
++	case <-reset:
++	case <-time.After(250 * time.Millisecond):
++		cancel()
++		<-done
++		<-reset
++		t.Fatal("network reset blocked behind pending mux dial")
++	}
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("reset did not cancel pending mux dial")
++	}
++}
++
++func TestPoolWaitRespectsCallerCancellation(t *testing.T) {
++	d := &stalledPoolDialer{started: make(chan struct{})}
++	c, _ := NewClient(Options{Dialer: d, Protocol: "yamux"})
++	defer c.Reset()
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	done := make(chan struct{})
++	go func() { c.offer(ctx); close(done) }()
++	<-d.started
++	waiting, stop := context.WithTimeout(context.Background(), 30*time.Millisecond)
++	defer stop()
++	result := make(chan error, 1)
++	go func() { _, err := c.offer(waiting); result <- err }()
++	select {
++	case err := <-result:
++		if !errors.Is(err, context.DeadlineExceeded) {
++			t.Fatal(err)
++		}
++	case <-time.After(250 * time.Millisecond):
++		cancel()
++		<-done
++		<-result
++		t.Fatal("pool mutex ignored waiting caller deadline")
++	}
++	cancel()
++	<-done
++}
++
++// Even the caller that triggers growth should use an existing usable session.
++func TestPoolGrowthInitiatorDoesNotWaitForSlowDial(t *testing.T) {
++	d := &stalledPoolDialer{started: make(chan struct{})}
++	c, _ := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 2, MinStreams: 4})
++	existing := &availablePoolSession{}
++	c.connections.PushBack(existing)
++	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
++	defer cancel()
++	got, err := c.offer(ctx)
++	defer c.Reset()
++	if err != nil || got != existing {
++		t.Fatalf("growth initiator stalled despite usable session: %v", err)
++	}
++	select {
++	case <-d.started:
++	case <-time.After(time.Second):
++		t.Fatal("pool did not start growth")
++	}
++}
++
++func TestBackgroundGrowthIsCancelledByReset(t *testing.T) {
++	d := &stalledPoolDialer{started: make(chan struct{})}
++	c, _ := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 2, MinStreams: 4})
++	c.connections.PushBack(&availablePoolSession{})
++	if _, err := c.offer(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	<-d.started
++	c.access.Lock()
++	pending := c.pending
++	c.access.Unlock()
++	c.Reset()
++	select {
++	case <-pending.done:
++	case <-time.After(time.Second):
++		t.Fatal("growth leaked after reset")
++	}
++	c.access.Lock()
++	defer c.access.Unlock()
++	if c.connections.Len() != 0 {
++		t.Fatal("reset repopulated pool")
++	}
++}
+diff --git a/client_recovery_test.go b/client_recovery_test.go
+new file mode 100644
+index 0000000..da10f34
+--- /dev/null
++++ b/client_recovery_test.go
+@@ -0,0 +1,146 @@
++package mux
++
++import (
++	"context"
++	"errors"
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++	"io"
++	"net"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type recoveryDialer struct{ address string }
++
++func (d recoveryDialer) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
++	return (&net.Dialer{}).DialContext(ctx, "tcp", d.address)
++}
++func (recoveryDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return nil, errors.New("unused")
++}
++
++// A reloaded server can leave its mux transport alive with a closed DNS router.
++func TestPoolRecoversFromClosedRemoteDNSRouter(t *testing.T) {
++	testPoolRemoteError(t, "open connection using outbound/direct[direct]: dns router closed", true)
++}
++func TestPoolDoesNotRetireOnDestinationErrors(t *testing.T) {
++	for _, message := range []string{"lookup example.com: NXDOMAIN", "lookup example.com: unexpected status: 403 Forbidden"} {
++		t.Run(message, func(t *testing.T) { testPoolRemoteError(t, message, false) })
++	}
++}
++func testPoolRemoteError(t *testing.T, message string, shouldRetire bool) {
++	for _, protocol := range []string{"yamux", "smux", "h2mux"} {
++		for _, mode := range []string{"tcp", "udp", "packet"} {
++			t.Run(protocol+"/"+mode, func(t *testing.T) {
++				listener, err := net.Listen("tcp", "127.0.0.1:0")
++				if err != nil {
++					t.Fatal(err)
++				}
++				defer listener.Close()
++				var accepts atomic.Int32
++				var requests atomic.Int32
++				go func() {
++					for {
++						conn, err := listener.Accept()
++						if err != nil {
++							return
++						}
++						number := accepts.Add(1)
++						go func() {
++							defer conn.Close()
++							req, err := ReadRequest(conn)
++							if err != nil {
++								return
++							}
++							session, err := newServerSession(conn, req.Protocol)
++							if err != nil {
++								return
++							}
++							defer session.Close()
++							for {
++								stream, err := session.Accept()
++								if err != nil {
++									return
++								}
++								go func() {
++									defer stream.Close()
++									stream.SetDeadline(time.Now().Add(2 * time.Second))
++									if _, err := ReadStreamRequest(stream); err != nil {
++										return
++									}
++									one := make([]byte, 1)
++									if _, err := io.ReadFull(stream, one); err != nil {
++										return
++									}
++									response := &serverConn{ExtendedConn: bufio.NewExtendedConn(stream)}
++									if number == 1 && (shouldRetire || requests.Add(1) == 1) {
++										response.HandshakeFailure(errors.New(message))
++									} else {
++										response.Write([]byte("Y"))
++									}
++								}()
++							}
++						}()
++					}
++				}()
++				client, err := NewClient(Options{Dialer: recoveryDialer{listener.Addr().String()}, Protocol: protocol, MaxConnections: 1})
++				if err != nil {
++					t.Fatal(err)
++				}
++				defer client.Close()
++				request := func() error {
++					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++					defer cancel()
++					if mode == "packet" {
++						conn, err := client.ListenPacket(ctx, M.ParseSocksaddr("example.com:443"))
++						if err != nil {
++							return err
++						}
++						defer conn.Close()
++						conn.SetDeadline(time.Now().Add(2 * time.Second))
++						if _, err = conn.WriteTo([]byte("X"), M.ParseSocksaddr("example.com:443")); err != nil {
++							return err
++						}
++						_, _, err = conn.ReadFrom(make([]byte, 32))
++						return err
++					}
++					conn, err := client.DialContext(ctx, mode, M.ParseSocksaddr("example.com:443"))
++					if err != nil {
++						return err
++					}
++					defer conn.Close()
++					conn.SetDeadline(time.Now().Add(2 * time.Second))
++					if _, err = conn.Write([]byte("X")); err != nil {
++						return err
++					}
++					one := make([]byte, 1)
++					_, err = io.ReadFull(conn, one)
++					return err
++				}
++				if err = request(); err == nil || !strings.Contains(err.Error(), message) {
++					t.Fatalf("expected closed router: %v", err)
++				}
++				mode = "tcp"
++				err = request()
++				if shouldRetire {
++					if err != nil {
++						t.Fatalf("pool reused a closed remote router: %v", err)
++					}
++					if accepts.Load() != 2 {
++						t.Fatalf("expected replacement tunnel, got %d", accepts.Load())
++					}
++				} else {
++					if err != nil {
++						t.Fatalf("destination error poisoned the next healthy request: %v", err)
++					}
++					if accepts.Load() != 1 {
++						t.Fatal("destination failure discarded a healthy tunnel")
++					}
++				}
++			})
++		}
++	}
++}
+diff --git a/client_shared_handshake_test.go b/client_shared_handshake_test.go
+new file mode 100644
+index 0000000..52f6c67
+--- /dev/null
++++ b/client_shared_handshake_test.go
+@@ -0,0 +1,79 @@
++package mux
++
++import (
++	"context"
++	M "github.com/sagernet/sing/common/metadata"
++	"io"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type sharedHandshakeDialer struct {
++	trafficDialer
++	started, gate, cancelled chan struct{}
++	calls                    atomic.Int32
++}
++
++func (d *sharedHandshakeDialer) DialContext(ctx context.Context, n string, a M.Socksaddr) (net.Conn, error) {
++	if d.calls.Add(1) == 1 {
++		close(d.started)
++	}
++	select {
++	case <-ctx.Done():
++		close(d.cancelled)
++		return nil, ctx.Err()
++	case <-d.gate:
++	}
++	return d.trafficDialer.DialContext(ctx, n, a)
++}
++func TestFirstHandshakeSurvivesLosingRequestsHedge(t *testing.T) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		c, e := listener.Accept()
++		if e == nil {
++			defer c.Close()
++			io.Copy(io.Discard, c)
++		}
++	}()
++	d := &sharedHandshakeDialer{trafficDialer: trafficDialer{address: listener.Addr().String()}, started: make(chan struct{}), gate: make(chan struct{}), cancelled: make(chan struct{})}
++	c, _ := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 1})
++	defer c.Reset()
++	ctx, cancel := context.WithCancel(context.Background())
++	first := make(chan error, 1)
++	go func() { _, err := c.offer(ctx); first <- err }()
++	<-d.started
++	cancel()
++	select {
++	case err := <-first:
++		if err != context.Canceled {
++			t.Fatal(err)
++		}
++	case <-time.After(200 * time.Millisecond):
++		t.Fatal("cancelled request did not return promptly")
++	}
++	select {
++	case <-d.cancelled:
++		t.Fatal("one losing request cancelled shared transport setup")
++	case <-time.After(30 * time.Millisecond):
++	}
++	close(d.gate)
++	next, stop := context.WithTimeout(context.Background(), time.Second)
++	defer stop()
++	session, err := c.offer(next)
++	if err != nil || session == nil {
++		t.Fatalf("next upload could not reuse warmed path: %v", err)
++	}
++	if d.calls.Load() != 1 {
++		t.Fatalf("healthy setup restarted %d times", d.calls.Load())
++	}
++	c.Reset()
++	<-done
++}
+diff --git a/client_shutdown_test.go b/client_shutdown_test.go
+new file mode 100644
+index 0000000..a1b8bf6
+--- /dev/null
++++ b/client_shutdown_test.go
+@@ -0,0 +1,73 @@
++package mux
++
++import (
++	"context"
++	"errors"
++	M "github.com/sagernet/sing/common/metadata"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type shutdownDialer struct{ calls atomic.Int32 }
++
++func (d *shutdownDialer) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
++	d.calls.Add(1)
++	<-ctx.Done()
++	return nil, ctx.Err()
++}
++func (*shutdownDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return nil, errors.New("unused")
++}
++
++func TestClosedMuxClientDoesNotRestartPhysicalTunnels(t *testing.T) {
++	for _, budget := range []int{1, 8} {
++		d := new(shutdownDialer)
++		c, err := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: budget})
++		if err != nil {
++			t.Fatal(err)
++		}
++		c.Close()
++		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
++		conn, err := c.DialContext(ctx, "tcp", M.ParseSocksaddr("example.com:443"))
++		cancel()
++		if conn != nil {
++			conn.Close()
++		}
++		c.Reset() // release any old implementation's detached dial
++		if !errors.Is(err, net.ErrClosed) || d.calls.Load() != 0 {
++			t.Errorf("budget=%d: closed client redialed %d times, error=%v", budget, d.calls.Load(), err)
++		}
++	}
++}
++
++func TestCloseWakesAllColdMuxWaitersWithoutRedial(t *testing.T) {
++	d := new(shutdownDialer)
++	c, _ := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 1})
++	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++	defer cancel()
++	defer c.Reset()
++	done := make(chan error, 8)
++	for i := 0; i < 8; i++ {
++		go func() { _, e := c.offer(ctx); done <- e }()
++	}
++	deadline := time.Now().Add(time.Second)
++	for d.calls.Load() == 0 && time.Now().Before(deadline) {
++		time.Sleep(time.Millisecond)
++	}
++	c.Close()
++	for i := 0; i < 8; i++ {
++		select {
++		case e := <-done:
++			if e == nil {
++				t.Error("closed waiter succeeded")
++			}
++		case <-time.After(200 * time.Millisecond):
++			t.Fatal("close left a cold waiter waiting on a replacement dial")
++		}
++	}
++	if d.calls.Load() != 1 {
++		t.Fatalf("close started replacement handshakes: %d", d.calls.Load())
++	}
++}
+diff --git a/client_streaming_test.go b/client_streaming_test.go
+new file mode 100644
+index 0000000..7b92f0d
+--- /dev/null
++++ b/client_streaming_test.go
+@@ -0,0 +1,108 @@
++package mux
++
++import (
++	"context"
++	M "github.com/sagernet/sing/common/metadata"
++	"net"
++	"testing"
++	"time"
++)
++
++type streamingPoolSession struct {
++	availablePoolSession
++	peers   []net.Conn
++	streams int
++}
++
++func (s *streamingPoolSession) NumStreams() int { return s.streams }
++func (s *streamingPoolSession) Open() (net.Conn, error) {
++	a, b := net.Pipe()
++	s.peers = append(s.peers, b)
++	return a, nil
++}
++func (s *streamingPoolSession) Close() error {
++	for _, p := range s.peers {
++		p.Close()
++	}
++	return s.availablePoolSession.Close()
++}
++
++// Existing QUIC/DNS transport capacity must not wait for a speculative TLS
++// handshake. This exercises public entry points, including packet listeners.
++func TestInteractiveTrafficDoesNotWaitForGrowth(t *testing.T) {
++	for _, kind := range []string{"udp-dial", "udp-listen", "dns-tcp", "dns-tls", "https"} {
++		t.Run(kind, func(t *testing.T) {
++			d := &stalledPoolDialer{started: make(chan struct{})}
++			c, _ := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 24, MinStreams: 4})
++			defer c.Reset()
++			dest := M.ParseSocksaddr("example.com:443")
++			if kind == "dns-tcp" {
++				dest = M.ParseSocksaddr("example.com:53")
++			}
++			if kind == "dns-tls" {
++				dest = M.ParseSocksaddr("example.com:853")
++			}
++			pool := c.trafficClient(dest)
++			pool.setupDuration.Store(int64(time.Second))
++			streams := 16
++			if kind == "https" {
++				streams = 4
++			}
++			pool.connections.PushBack(&streamingPoolSession{streams: streams})
++			started := time.Now()
++			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
++			defer cancel()
++			if kind == "udp-listen" {
++				conn, err := c.ListenPacket(ctx, dest)
++				if err != nil {
++					t.Fatal(err)
++				}
++				conn.Close()
++			} else {
++				network := "tcp"
++				if kind == "udp-dial" {
++					network = "udp"
++				}
++				conn, err := c.DialContext(ctx, network, dest)
++				if err != nil {
++					t.Fatal(err)
++				}
++				conn.Close()
++			}
++			t.Logf("ready tunnel reused in %s", time.Since(started))
++			pool.access.Lock()
++			reserved := len(pool.reserved)
++			pool.access.Unlock()
++			if reserved != 0 {
++				t.Fatal("stream reservation leaked")
++			}
++			select {
++			case <-d.started:
++			case <-time.After(time.Second):
++				t.Fatal("background growth was lost")
++			}
++		})
++	}
++}
++
++func TestGrowthBudgetIsSharedAcrossHandshakes(t *testing.T) {
++	c := &Client{growthWait: 80 * time.Millisecond}
++	session := &busyGrowthSession{}
++	first := &pendingSession{done: make(chan struct{})}
++	var deadline time.Time
++	go func() { time.Sleep(50 * time.Millisecond); close(first.done) }()
++	if !c.waitForGrowth(context.Background(), first, session, true, &deadline) {
++		t.Fatal("first growth did not complete")
++	}
++	original := deadline
++	second := &pendingSession{done: make(chan struct{})}
++	if c.waitForGrowth(context.Background(), second, session, true, &deadline) {
++		t.Fatal("stalled growth completed")
++	}
++	if !deadline.Equal(original) {
++		t.Fatal("second handshake restarted the request budget")
++	}
++	if time.Until(deadline) > 0 {
++		t.Fatal("returned before budget expired")
++	}
++}
+diff --git a/client_traffic_test.go b/client_traffic_test.go
+new file mode 100644
+index 0000000..27d6be5
+--- /dev/null
++++ b/client_traffic_test.go
+@@ -0,0 +1,289 @@
++package mux
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++type trafficGateConn struct {
++	net.Conn
++	blocked atomic.Bool
++	gate    chan struct{}
++	once    sync.Once
++}
++
++func (c *trafficGateConn) Write(p []byte) (int, error) {
++	if c.blocked.Load() {
++		<-c.gate
++	}
++	return c.Conn.Write(p)
++}
++func (c *trafficGateConn) unblock()     { c.once.Do(func() { close(c.gate) }) }
++func (c *trafficGateConn) Close() error { c.unblock(); return c.Conn.Close() }
++
++type trafficDialer struct {
++	address string
++	mu      sync.Mutex
++	conns   []*trafficGateConn
++}
++
++func (d *trafficDialer) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
++	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", d.address)
++	if err != nil {
++		return nil, err
++	}
++	wrapped := &trafficGateConn{Conn: c, gate: make(chan struct{})}
++	d.mu.Lock()
++	d.conns = append(d.conns, wrapped)
++	d.mu.Unlock()
++	return wrapped, nil
++}
++func (*trafficDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return nil, errors.New("unused")
++}
++func TestWebRequestIsolatedFromBlockedPeerTransport(t *testing.T) {
++	for _, protocol := range []string{"yamux", "smux", "h2mux"} {
++		t.Run(protocol, func(t *testing.T) {
++			listener, err := net.Listen("tcp", "127.0.0.1:0")
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer listener.Close()
++			go func() {
++				for {
++					conn, err := listener.Accept()
++					if err != nil {
++						return
++					}
++					go func() {
++						defer conn.Close()
++						req, err := ReadRequest(conn)
++						if err != nil {
++							return
++						}
++						session, err := newServerSession(conn, req.Protocol)
++						if err != nil {
++							return
++						}
++						defer session.Close()
++						for {
++							stream, err := session.Accept()
++							if err != nil {
++								return
++							}
++							go func() {
++								defer stream.Close()
++								stream.SetDeadline(time.Now().Add(5 * time.Second))
++								if _, err := ReadStreamRequest(stream); err != nil {
++									return
++								}
++								response := &serverConn{ExtendedConn: bufio.NewExtendedConn(stream)}
++								io.Copy(response, stream)
++							}()
++						}
++					}()
++				}
++			}()
++			dialer := &trafficDialer{address: listener.Addr().String()}
++			client, err := NewClient(Options{Dialer: dialer, Protocol: protocol, MaxConnections: 4, MinStreams: 100})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer client.Close()
++			peer, err := client.DialContext(context.Background(), "tcp", M.ParseSocksaddr("peer.example:6881"))
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer peer.Close()
++			peer.SetDeadline(time.Now().Add(5 * time.Second))
++			if _, err = peer.Write([]byte("P")); err != nil {
++				t.Fatal(err)
++			}
++			if _, err = io.ReadFull(peer, make([]byte, 1)); err != nil {
++				t.Fatal(err)
++			}
++			dialer.mu.Lock()
++			bulk := dialer.conns[0]
++			dialer.mu.Unlock()
++			defer bulk.unblock()
++			bulk.blocked.Store(true)
++			done := make(chan error, 1)
++			go func() {
++				web, err := client.DialContext(context.Background(), "tcp", M.ParseSocksaddr("web.example:443"))
++				if err != nil {
++					done <- err
++					return
++				}
++				defer web.Close()
++				web.SetDeadline(time.Now().Add(time.Second))
++				if _, err = web.Write([]byte("W")); err == nil {
++					_, err = io.ReadFull(web, make([]byte, 1))
++				}
++				done <- err
++			}()
++			select {
++			case err = <-done:
++				if err != nil {
++					t.Fatal("web request blocked by peer transport:", err)
++				}
++			case <-time.After(time.Second):
++				bulk.unblock()
++				<-done
++				t.Fatal("web request shared the blocked peer transport")
++			}
++			dialer.mu.Lock()
++			count := len(dialer.conns)
++			dialer.mu.Unlock()
++			if count > 4 {
++				t.Fatal("exceeded configured transport budget")
++			}
++		})
++	}
++}
++
++func TestTrafficPoolsRespectBudgetAndReset(t *testing.T) {
++	for _, budget := range []int{2, 4, 24} {
++		c, err := NewClient(Options{Protocol: "yamux", MaxConnections: budget, MaxStreams: 64})
++		if err != nil {
++			t.Fatal(err)
++		}
++		web := c.trafficClient(M.ParseSocksaddr("example.com:443"))
++		peer := c.trafficClient(M.ParseSocksaddr("example.com:6881"))
++		if web == peer || web.maxConnections+peer.maxConnections != budget {
++			t.Fatal("pool split violated transport budget")
++		}
++		if web.maxStreams != 64 || peer.maxStreams != 64 {
++			t.Fatal("stream limits changed")
++		}
++		for _, port := range []string{"53", "80", "853"} {
++			if c.trafficClient(M.ParseSocksaddr("example.com:"+port)) != web {
++				t.Fatal("DNS/web classification mismatch")
++			}
++		}
++		a, b := &availablePoolSession{}, &availablePoolSession{}
++		web.connections.PushBack(a)
++		peer.connections.PushBack(b)
++		c.Reset()
++		if !a.closed.Load() || !b.closed.Load() {
++			t.Fatal("network reset missed a traffic pool")
++		}
++	}
++	for _, opts := range []Options{{MaxConnections: 1}, {MaxStreams: 8}, {MaxConnections: 4, Brutal: BrutalOptions{Enabled: true}}} {
++		c, err := NewClient(opts)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if c.trafficPools[0] != nil {
++			t.Fatal("split changed single-connection, stream-only, or Brutal semantics")
++		}
++	}
++}
++
++func TestConcurrentPeerTransfersAndWebRequests(t *testing.T) {
++	for _, protocol := range []string{"yamux", "smux", "h2mux"} {
++		t.Run(protocol, func(t *testing.T) {
++			listener, err := net.Listen("tcp", "127.0.0.1:0")
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer listener.Close()
++			go func() {
++				for {
++					conn, err := listener.Accept()
++					if err != nil {
++						return
++					}
++					go func() {
++						defer conn.Close()
++						req, err := ReadRequest(conn)
++						if err != nil {
++							return
++						}
++						session, err := newServerSession(conn, req.Protocol)
++						if err != nil {
++							return
++						}
++						defer session.Close()
++						for {
++							stream, err := session.Accept()
++							if err != nil {
++								return
++							}
++							go func() {
++								defer stream.Close()
++								stream.SetDeadline(time.Now().Add(20 * time.Second))
++								if _, err := ReadStreamRequest(stream); err != nil {
++									return
++								}
++								io.Copy(&serverConn{ExtendedConn: bufio.NewExtendedConn(stream)}, stream)
++							}()
++						}
++					}()
++				}
++			}()
++			dialer := &trafficDialer{address: listener.Addr().String()}
++			client, err := NewClient(Options{Dialer: dialer, Protocol: protocol, MaxConnections: 24, MinStreams: 4})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer client.Close()
++			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++			defer cancel()
++			results := make(chan error, 257)
++			start := make(chan struct{})
++			transfer := func(port string, size, rounds int) error {
++				conn, err := client.DialContext(ctx, "tcp", M.ParseSocksaddr("example.com:"+port))
++				if err != nil {
++					return err
++				}
++				defer conn.Close()
++				conn.SetDeadline(time.Now().Add(20 * time.Second))
++				payload := make([]byte, size)
++				echo := make([]byte, size)
++				for i := 0; i < rounds; i++ {
++					if _, err = conn.Write(payload); err != nil {
++						return err
++					}
++					if _, err = io.ReadFull(conn, echo); err != nil {
++						return err
++					}
++				}
++				return nil
++			}
++			for i := 0; i < 256; i++ {
++				go func() { <-start; results <- transfer("6881", 32768, 4) }()
++			}
++			go func() {
++				<-start
++				for i := 0; i < 32; i++ {
++					if err := transfer("443", 32, 1); err != nil {
++						results <- err
++						return
++					}
++				}
++				results <- nil
++			}()
++			close(start)
++			for i := 0; i < 257; i++ {
++				if err := <-results; err != nil {
++					t.Fatal(err)
++				}
++			}
++			dialer.mu.Lock()
++			count := len(dialer.conns)
++			dialer.mu.Unlock()
++			if count > 24 {
++				t.Fatalf("traffic split exceeded physical connection budget: %d", count)
++			}
++		})
++	}
++}
+diff --git a/h2mux.go b/h2mux.go
+index d686c6c..da831c5 100644
+--- a/h2mux.go
++++ b/h2mux.go
+@@ -179,6 +179,9 @@ type h2MuxClientSession struct {
+ func newH2MuxClient(conn net.Conn) (*h2MuxClientSession, error) {
+ 	session := &h2MuxClientSession{
+ 		transport: &http2.Transport{
++			// A burst can fill a session after the pool selects it. Queue
++			// excess CONNECT streams instead of rejecting their pipe bodies.
++			StrictMaxConcurrentStreams: true,
+ 			DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
+ 				return conn, nil
+ 			},
+@@ -227,9 +230,13 @@ func (s *h2MuxClientSession) Open() (net.Conn, error) {
+ 		}
+ 	}()
+ 	go func() {
+-		response, err := s.transport.RoundTrip(request)
++		// This mux session owns exactly one physical connection. Let its
++		// stream queue handle admission without transport-pool reservations
++		// or retries of a streaming request body.
++		response, err := s.clientConn.RoundTrip(request)
+ 		close(requestDone)
+ 		if err != nil {
++			pipeInReader.CloseWithError(err)
+ 			conn.setup(nil, err)
+ 		} else if response.StatusCode != 200 {
+ 			response.Body.Close()
+@@ -246,7 +253,8 @@ func (s *h2MuxClientSession) Accept() (net.Conn, error) {
+ }
+ 
+ func (s *h2MuxClientSession) NumStreams() int {
+-	return s.clientConn.State().StreamsActive
++	state := s.clientConn.State()
++	return state.StreamsActive + state.StreamsReserved + state.StreamsPending
+ }
+ 
+ func (s *h2MuxClientSession) Close() error {
+diff --git a/h2mux_admission_test.go b/h2mux_admission_test.go
+new file mode 100644
+index 0000000..257ed25
+--- /dev/null
++++ b/h2mux_admission_test.go
+@@ -0,0 +1,95 @@
++package mux
++
++import (
++	"context"
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++	"golang.org/x/net/http2"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestH2MuxBurstQueuesAtServerStreamLimit(t *testing.T) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	go func() {
++		raw, err := listener.Accept()
++		if err != nil {
++			return
++		}
++		defer raw.Close()
++		if _, err = ReadRequest(raw); err != nil {
++			return
++		}
++		session := &h2MuxServerSession{conn: raw, inbound: make(chan net.Conn), done: make(chan struct{}), server: http2.Server{MaxConcurrentStreams: 2}}
++		defer session.Close()
++		go func() { session.server.ServeConn(raw, &http2.ServeConnOpts{Handler: session}); session.Close() }()
++		for {
++			stream, err := session.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				defer stream.Close()
++				if _, err := ReadStreamRequest(stream); err != nil {
++					return
++				}
++				io.Copy(&serverConn{ExtendedConn: bufio.NewExtendedConn(stream)}, stream)
++			}()
++		}
++	}()
++	client, err := NewClient(Options{Dialer: &trafficDialer{address: listener.Addr().String()}, Protocol: "h2mux", MaxConnections: 1})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	defer cancel()
++	// Receive the peer's SETTINGS before testing its two-stream limit.
++	prime, err := client.DialContext(ctx, "tcp", M.ParseSocksaddr("example.com:443"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err = prime.Write([]byte("ping")); err != nil {
++		t.Fatal(err)
++	}
++	if _, err = io.ReadFull(prime, make([]byte, 4)); err != nil {
++		t.Fatal(err)
++	}
++	prime.Close()
++	results := make(chan error, 64)
++	start := make(chan struct{})
++	for i := 0; i < 64; i++ {
++		go func() {
++			<-start
++			conn, err := client.DialContext(ctx, "tcp", M.ParseSocksaddr("example.com:443"))
++			if err != nil {
++				results <- err
++				return
++			}
++			defer conn.Close()
++			_, err = conn.Write([]byte("ping"))
++			if err == nil {
++				reply := make([]byte, 4)
++				_, err = io.ReadFull(conn, reply)
++			}
++			results <- err
++		}()
++	}
++	close(start)
++	for i := 0; i < 64; i++ {
++		select {
++		case err := <-results:
++			if err != nil {
++				t.Fatal(err)
++			}
++		case <-ctx.Done():
++			t.Fatal("queued streams did not complete")
++		}
++	}
++}
+diff --git a/h2mux_conn.go b/h2mux_conn.go
+index 6b3e595..b704dd1 100644
+--- a/h2mux_conn.go
++++ b/h2mux_conn.go
+@@ -61,7 +61,16 @@ func (c *httpConn) Read(b []byte) (n int, err error) {
+ 			return 0, baderror.WrapH2(c.err)
+ 		}
+ 	}
+-	n, err = c.reader.Read(b)
++	c.access.Lock()
++	reader, setupErr, closed := c.reader, c.err, c.closed
++	c.access.Unlock()
++	if closed {
++		return 0, net.ErrClosed
++	}
++	if setupErr != nil {
++		return 0, baderror.WrapH2(setupErr)
++	}
++	n, err = reader.Read(b)
+ 	return n, baderror.WrapH2(err)
+ }
+ 
+diff --git a/h2mux_conn_test.go b/h2mux_conn_test.go
+new file mode 100644
+index 0000000..f750d87
+--- /dev/null
++++ b/h2mux_conn_test.go
+@@ -0,0 +1,31 @@
++package mux
++
++import (
++	"bytes"
++	"io"
++	"sync"
++	"sync/atomic"
++	"testing"
++)
++
++type trackedResponseBody struct {
++	*bytes.Reader
++	closes atomic.Int32
++}
++
++func (r *trackedResponseBody) Close() error { r.closes.Add(1); return nil }
++func TestHTTPConnCloseDuringResponseSetup(t *testing.T) {
++	for i := 0; i < 100; i++ {
++		c := newLateHTTPConn(io.Discard, func() {})
++		body := &trackedResponseBody{Reader: bytes.NewReader([]byte("x"))}
++		var wg sync.WaitGroup
++		wg.Add(3)
++		go func() { defer wg.Done(); c.setup(body, nil) }()
++		go func() { defer wg.Done(); c.Close() }()
++		go func() { defer wg.Done(); c.Read(make([]byte, 1)) }()
++		wg.Wait()
++		if body.closes.Load() != 1 {
++			t.Fatalf("response closed %d times", body.closes.Load())
++		}
++	}
++}
+diff --git a/session.go b/session.go
+index 800f74b..c22a0a2 100644
+--- a/session.go
++++ b/session.go
+@@ -38,7 +38,7 @@ func newClientSession(conn net.Conn, protocol byte) (abstractSession, error) {
+ 		return &smuxSession{client}, nil
+ 	case ProtocolYAMux:
+ 		checkYAMuxConn(conn)
+-		client, err := yamux.Client(conn, yaMuxConfig())
++		client, err := yamux.Client(conn, yaMuxClientConfig())
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -109,7 +109,7 @@ type yamuxWrapStream struct {
+ }
+ 
+ func (w *yamuxWrapStream) Close() error {
+-	err := w.Stream.Close()
++	err := w.Stream.Reset()
+ 	if w.onClose != nil {
+ 		w.closeOnce.Do(w.onClose)
+ 	}
+@@ -142,6 +142,28 @@ func smuxConfig() *smux.Config {
+ 	return config
+ }
+ 
++func yaMuxClientConfig() *yamux.Config {
++	config := yaMuxConfig()
++	// A delayed stream ACK closes the entire Yamux session, including healthy
++	// established streams. Five seconds is too short when a new SYN is queued
++	// behind bulk uploads on a mobile uplink. Retain Yamux's bounded upstream
++	// allowance; transport write/keepalive deadlines and network-loss handling
++	// still detect dead connections independently.
++	config.StreamOpenTimeout = yamux.DefaultConfig().StreamOpenTimeout
++	// Advertise enough receive credit for high-bandwidth, higher-latency
++	// downloads. The default 256 KiB stalls each stream every round trip.
++	// Yamux negotiates this with an unchanged server; memory is allocated
++	// for received bytes, not eagerly reserved for every idle stream.
++	config.MaxStreamWindowSize = 8 * 1024 * 1024
++	// A fixed window lets the server queue window*streams bytes ahead of the
++	// radio: tens of MB on LTE/WiFi, seconds of delay for every other stream's
++	// data, stream ACKs and window updates on the same transport. Size each
++	// stream's credit from its consumption rate and the measured path delay
++	// instead, so the queue stays near one bandwidth-delay product.
++	config.AdaptiveReceiveWindow = true
++	return config
++}
++
+ func yaMuxConfig() *yamux.Config {
+ 	config := yamux.DefaultConfig()
+ 	config.LogOutput = io.Discard
+diff --git a/session_close_test.go b/session_close_test.go
+new file mode 100644
+index 0000000..83ff869
+--- /dev/null
++++ b/session_close_test.go
+@@ -0,0 +1,100 @@
++package mux
++
++import (
++	"github.com/hashicorp/yamux"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestYamuxFullCloseUnblocksBothSides(t *testing.T) {
++	a, b := net.Pipe()
++	cfg := yaMuxClientConfig()
++	cfg.EnableKeepAlive = false
++	client, e := yamux.Client(a, cfg)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer client.Close()
++	server, e := yamux.Server(b, cfg)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer server.Close()
++	raw, e := client.OpenStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	peer, e := server.AcceptStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	stream := &yamuxWrapStream{Stream: raw}
++	read := make(chan error, 1)
++	go func() { _, e := stream.Read(make([]byte, 1)); read <- e }()
++	if e := stream.Close(); e != nil {
++		t.Fatal(e)
++	}
++	select {
++	case e := <-read:
++		if e == nil {
++			t.Fatal("closed read succeeded")
++		}
++	case <-time.After(time.Second):
++		t.Fatal("full Close left local read blocked")
++	}
++	peer.SetWriteDeadline(time.Now().Add(time.Second))
++	deadline := time.Now().Add(time.Second)
++	for {
++		if _, e := peer.Write([]byte{1}); e != nil {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatal("full Close did not stop remote writer")
++		}
++		time.Sleep(time.Millisecond)
++	}
++	if client.IsClosed() || server.IsClosed() {
++		t.Fatal("closing one stream closed the shared session")
++	}
++}
++
++func TestYamuxCloseWriteStillAllowsReply(t *testing.T) {
++	a, b := net.Pipe()
++	cfg := yaMuxClientConfig()
++	cfg.EnableKeepAlive = false
++	client, e := yamux.Client(a, cfg)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer client.Close()
++	server, e := yamux.Server(b, cfg)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer server.Close()
++	raw, e := client.OpenStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	peer, e := server.AcceptStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	stream := &yamuxWrapStream{Stream: raw}
++	stream.SetDeadline(time.Now().Add(time.Second))
++	peer.SetDeadline(time.Now().Add(time.Second))
++	if e := stream.CloseWrite(); e != nil {
++		t.Fatal(e)
++	}
++	if _, e := peer.Read(make([]byte, 1)); e != io.EOF {
++		t.Fatalf("expected half-close EOF, got %v", e)
++	}
++	go func() { peer.Write([]byte{42}); peer.Close() }()
++	p := make([]byte, 1)
++	if _, e := io.ReadFull(stream, p); e != nil || p[0] != 42 {
++		t.Fatalf("reply lost: %v %v", p, e)
++	}
++	stream.Close()
++}
+diff --git a/session_open_timeout_repro_test.go b/session_open_timeout_repro_test.go
+new file mode 100644
+index 0000000..2e30697
+--- /dev/null
++++ b/session_open_timeout_repro_test.go
+@@ -0,0 +1,106 @@
++package mux
++
++import (
++	"github.com/hashicorp/yamux"
++	"io"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++// A slow ACK for a new stream must not be confused with a dead transport:
++// another established stream continues exchanging data throughout the delay.
++func TestReproduceLiveSessionKilledByShortOpenTimeout(t *testing.T) {
++	for _, extended := range []bool{false, true} {
++		name := "released_5_seconds"
++		if extended {
++			name = "upstream_75_seconds"
++		}
++		t.Run(name, func(t *testing.T) {
++			a, b := net.Pipe()
++			cfg := yaMuxClientConfig()
++			cfg.EnableKeepAlive = false
++			if !extended {
++				cfg.StreamOpenTimeout = 5 * time.Second
++			}
++			client, err := yamux.Client(a, cfg)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer client.Close()
++			serverCfg := yaMuxConfig()
++			serverCfg.EnableKeepAlive = false
++			server, err := yamux.Server(b, serverCfg)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer server.Close()
++			first, err := client.OpenStream()
++			if err != nil {
++				t.Fatal(err)
++			}
++			peer, err := server.AcceptStream()
++			if err != nil {
++				t.Fatal(err)
++			}
++			go func() { io.Copy(peer, peer) }()
++			var progress atomic.Int32
++			stop := make(chan struct{})
++			defer close(stop)
++			go func() {
++				for {
++					select {
++					case <-stop:
++						return
++					default:
++					}
++					first.SetDeadline(time.Now().Add(time.Second))
++					if _, e := first.Write([]byte{1}); e != nil {
++						return
++					}
++					if _, e := io.ReadFull(first, make([]byte, 1)); e != nil {
++						return
++					}
++					progress.Add(1)
++					time.Sleep(50 * time.Millisecond)
++				}
++			}()
++			second, err := client.OpenStream()
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer second.Close()
++			time.Sleep(5500 * time.Millisecond)
++			t.Logf("existing stream round trips=%d session closed=%v", progress.Load(), client.IsClosed())
++			if progress.Load() < 80 {
++				t.Fatalf("transport was not making progress: %d", progress.Load())
++			}
++			if extended {
++				if client.IsClosed() {
++					t.Fatal("healthy session closed")
++				}
++				accepted, e := server.AcceptStream()
++				if e != nil {
++					t.Fatal(e)
++				}
++				defer accepted.Close()
++			} else if !client.IsClosed() {
++				t.Fatal("expected to reproduce the released timeout behavior")
++			}
++		})
++	}
++}
++
++func TestClientStreamOpenAllowancePreservesOtherTimeouts(t *testing.T) {
++	client, server := yaMuxClientConfig(), yaMuxConfig()
++	if client.StreamOpenTimeout != yamux.DefaultConfig().StreamOpenTimeout {
++		t.Fatal("client must retain the upstream bounded allowance")
++	}
++	if server.StreamOpenTimeout != TCPTimeout {
++		t.Fatal("server behavior changed")
++	}
++	if client.ConnectionWriteTimeout != 10*time.Second || client.KeepAliveInterval != 12*time.Second || client.StreamCloseTimeout != TCPTimeout {
++		t.Fatal("unrelated recovery or close timeouts changed")
++	}
++}
+diff --git a/session_window_test.go b/session_window_test.go
+new file mode 100644
+index 0000000..b1cc76b
+--- /dev/null
++++ b/session_window_test.go
+@@ -0,0 +1,58 @@
++package mux
++
++import (
++	"bytes"
++	"github.com/hashicorp/yamux"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestYamuxDownloadWindowWorksWithDefaultServer(t *testing.T) {
++	left, right := net.Pipe()
++	serverConfig := yamux.DefaultConfig()
++	serverConfig.LogOutput = io.Discard
++	server, err := yamux.Server(right, serverConfig)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer server.Close()
++	client, err := newClientSession(left, ProtocolYAMux)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	received, err := client.Open()
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer received.Close()
++	sent, err := server.AcceptStream()
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer sent.Close()
++	// The server has default settings. It must learn the client's window
++	// through normal protocol negotiation, without requiring a server upgrade.
++	payload := bytes.Repeat([]byte{0x6d}, 1024*1024)
++	done := make(chan error, 1)
++	go func() {
++		sent.SetWriteDeadline(time.Now().Add(time.Second))
++		_, err := sent.Write(payload)
++		done <- err
++	}()
++	// Simulate the interval before downstream consumption/acknowledgement.
++	// The old 256 KiB window blocks here despite a healthy transport.
++	if err = <-done; err != nil {
++		t.Fatalf("download window stalled below 1 MiB: %v", err)
++	}
++	got := make([]byte, len(payload))
++	received.SetReadDeadline(time.Now().Add(time.Second))
++	if _, err = io.ReadFull(received, got); err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(got, payload) {
++		t.Fatal("payload changed")
++	}
++}
+diff --git a/vload_compat_test.go b/vload_compat_test.go
+index 301cc7d..86a9fac 100644
+--- a/vload_compat_test.go
++++ b/vload_compat_test.go
+@@ -24,7 +24,7 @@ func TestVloadCanceledLazyHandshakeDoesNotLeak(t *testing.T) {
+ 	ctx, cancel := context.WithCancel(context.Background())
+ 	c := &Client{dialer: lazyTestDialer{a}, protocol: ProtocolYAMux}
+ 	done := make(chan error, 1)
+-	go func() { _, err := c.dialSession(ctx); done <- err }()
++	go func() { _, err := c.offerNew(ctx); done <- err }()
+ 	cancel()
+ 	select {
+ 	case err := <-done:

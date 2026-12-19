@@ -1,0 +1,114 @@
+[
+  {
+    "type": "object",
+    "properties": {
+      "type": {
+        "const": "mieru"
+      },
+      "tag": {
+        "type": "string"
+      },
+      "server": {
+        "type": "string"
+      },
+      "server_port": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+      },
+      "password": {
+        "type": "string"
+      },
+      "username": {
+        "type": "string"
+      },
+      "protocol": {
+        "type": "string",
+        "enum": [
+          "TCP",
+          "UDP"
+        ]
+      },
+      "mtu": {
+        "type": "integer",
+        "minimum": 1280,
+        "maximum": 1500
+      }
+    },
+    "additionalProperties": false
+  },
+  {
+    "type": "object",
+    "properties": {
+      "type": {
+        "const": "trojan-go"
+      },
+      "tag": {
+        "type": "string"
+      },
+      "server": {
+        "type": "string"
+      },
+      "server_port": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+      },
+      "password": {
+        "type": "string"
+      },
+      "tls": {
+        "type": "object",
+        "properties": {
+          "server_name": {
+            "type": "string"
+          },
+          "insecure": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "transport": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "original",
+              "ws"
+            ]
+          },
+          "host": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "shadowsocks": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "AES-128-GCM",
+              "AES-256-GCM",
+              "CHACHA20-IETF-POLY1305"
+            ]
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "additionalProperties": false
+  }
+]

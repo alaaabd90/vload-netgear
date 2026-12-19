@@ -1,0 +1,20 @@
+{
+  "fake_enabled": true,
+  "fake_sni": "api.twitter.com",
+  "fake_ttl": 6,
+  "fake_auto_ttl": true,
+  "fake_delay_ms": 10,
+  "strategy": "auto",
+  "fragment_size": 128,
+  "delay_ms": 10,
+  "require_ech": false,
+  "ech_config": "",
+  "candidate_ips": "",
+  "discover_cloudflare": true,
+  "max_candidates": 8,
+  "attempt_timeout_ms": 3000,
+  "total_timeout_ms": 15000,
+  "retry_after_seconds": 60,
+  "diagnostics": true,
+  "test_url": "https://www.gstatic.com/generate_204"
+}

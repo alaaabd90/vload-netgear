@@ -1,0 +1,106 @@
+--- a/session.go
++++ b/session.go
+@@ -743,6 +743,7 @@
+ 
+ 	// Check if stream already exists
+ 	if _, ok := s.streams[id]; ok {
++		stream.releaseCredit()
+ 		s.logger.Printf("[ERR] yamux: duplicate stream declared")
+ 		if sendErr := s.sendNoWait(s.goAway(goAwayProtoErr)); sendErr != nil {
+ 			s.logger.Printf("[WARN] yamux: failed to send go away: %v", sendErr)
+@@ -761,6 +762,7 @@
+ 		// Backlog exceeded! RST the stream
+ 		s.logger.Printf("[WARN] yamux: backlog exceeded, forcing connection reset")
+ 		delete(s.streams, id)
++		stream.releaseCredit()
+ 		hdr := header(make([]byte, headerSize))
+ 		hdr.encode(typeWindowUpdate, flagRST, id, 0)
+ 		return s.sendNoWait(hdr)
+--- a/stream.go
++++ b/stream.go
+@@ -562,10 +562,10 @@
+ // based on set flags, if any. Lock must be held
+ func (s *Stream) processFlags(flags uint16) error {
+ 	s.stateLock.Lock()
+-	defer s.stateLock.Unlock()
+ 	// The receive loop may have looked up this stream immediately before a
+ 	// local Reset removed it. Late FIN/ACK must not kill unrelated streams.
+ 	if s.state == streamReset {
++		s.stateLock.Unlock()
+ 		return nil
+ 	}
+ 
+@@ -578,6 +578,11 @@
+ 				s.closeTimer.Stop()
+ 			}
+ 
++		}
++		// Window updates acquire recvLock before stateLock. Credit cleanup
++		// acquires recvLock, so it must run after releasing stateLock.
++		s.stateLock.Unlock()
++		if closeStream {
+ 			s.session.closeStream(s.id)
+ 		}
+ 	}()
+--- /dev/null
++++ b/stream_adaptive_review_test.go
+@@ -0,0 +1,59 @@
++package yamux
++
++import (
++	"io"
++	"log"
++	"testing"
++	"time"
++)
++
++func reviewSession() *Session {
++	c := DefaultConfig()
++	c.AdaptiveReceiveWindow = true
++	return &Session{config: c, streams: make(map[uint32]*Stream), inflight: make(map[uint32]struct{}), acceptCh: make(chan *Stream, 1), sendCh: make(chan *sendReady, 8), shutdownCh: make(chan struct{}), logger: log.New(io.Discard, "", 0)}
++}
++
++// A FIN must release stateLock before waiting for receive credit cleanup.
++// A concurrent window update holds recvLock while acquiring stateLock.
++func TestAdaptiveReviewCloseLockOrder(t *testing.T) {
++	s := reviewSession()
++	stream := newStream(s, 1, streamLocalClose)
++	s.streams[1] = stream
++	stream.recvLock.Lock()
++	done := make(chan error, 1)
++	go func() { done <- stream.processFlags(flagFIN) }()
++	deadline := time.Now().Add(time.Second)
++	for s.NumStreams() != 0 && time.Now().Before(deadline) {
++		time.Sleep(time.Millisecond)
++	}
++	acquired := stream.stateLock.TryLock()
++	if acquired {
++		stream.stateLock.Unlock()
++	}
++	stream.recvLock.Unlock()
++	select {
++	case err := <-done:
++		if err != nil {
++			t.Fatal(err)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("FIN did not finish")
++	}
++	if !acquired {
++		t.Fatal("FIN holds stateLock while waiting for recvLock: window update can deadlock")
++	}
++}
++
++func TestAdaptiveReviewRejectedStreamCredit(t *testing.T) {
++	s := reviewSession()
++	if err := s.incomingStream(2); err != nil {
++		t.Fatal(err)
++	}
++	before := s.credit.Load()
++	if err := s.incomingStream(4); err != nil {
++		t.Fatal(err)
++	}
++	if got := s.credit.Load(); got != before {
++		t.Fatalf("rejected stream leaked credit: before=%d after=%d", before, got)
++	}
++}

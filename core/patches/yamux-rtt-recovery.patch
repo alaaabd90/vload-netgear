@@ -1,0 +1,423 @@
+diff --git a/rtt_backlog_test.go b/rtt_backlog_test.go
+new file mode 100644
+index 0000000..07346c6
+--- /dev/null
++++ b/rtt_backlog_test.go
+@@ -0,0 +1,92 @@
++package yamux
++
++import (
++	"io"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type pacedReviewConn struct {
++	*delayConn
++	paceMu         sync.Mutex
++	next           time.Time
++	bytesPerSecond float64
++}
++
++func (c *pacedReviewConn) Write(p []byte) (int, error) {
++	c.paceMu.Lock()
++	defer c.paceMu.Unlock()
++	due := time.Now().Add(c.delay)
++	if c.next.After(due) {
++		due = c.next
++	}
++	due = due.Add(time.Duration(float64(time.Second) * float64(len(p)) / c.bytesPerSecond))
++	c.next = due
++	select {
++	case c.queue <- delayedChunk{due: due, data: append([]byte(nil), p...)}:
++		return len(p), nil
++	case <-c.done:
++		return 0, io.ErrClosedPipe
++	}
++}
++
++func TestAdaptiveRTTDoesNotLearnOwnBacklog(t *testing.T) {
++	a, b := testConnTCP(t)
++	cc, sc := testConfNoKeepAlive(), testConfNoKeepAlive()
++	cc.AdaptiveReceiveWindow = true
++	cc.MaxStreamWindowSize = 8 * 1024 * 1024
++	cc.EnableKeepAlive = true
++	cc.KeepAliveInterval = 200 * time.Millisecond
++	cc.ConnectionWriteTimeout = 5 * time.Second
++	client, server := testClientServerConfig(t, newDelayConn(a, 20*time.Millisecond), &pacedReviewConn{delayConn: newDelayConn(b, 20*time.Millisecond), bytesPerSecond: 3e6}, cc, sc)
++	defer client.Close()
++	defer server.Close()
++	if _, e := client.Ping(); e != nil {
++		t.Fatal(e)
++	}
++	s, e := client.OpenStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer s.Close()
++	s.Write([]byte{1})
++	peer, e := server.AcceptStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer peer.Close()
++	io.ReadFull(peer, make([]byte, 1))
++	var sent atomic.Int64
++	go func() {
++		b := make([]byte, 64*1024)
++		for {
++			n, e := peer.Write(b)
++			sent.Add(int64(n))
++			if e != nil {
++				return
++			}
++		}
++	}()
++	start := time.Now()
++	s.SetReadDeadline(start.Add(10 * time.Second))
++	var read, worst int64
++	buf := make([]byte, 64*1024)
++	for {
++		n, e := s.Read(buf)
++		read += int64(n)
++		if time.Since(start) > 5*time.Second {
++			if q := sent.Load() - read; q > worst {
++				worst = q
++			}
++		}
++		if e != nil {
++			break
++		}
++	}
++	t.Logf("paced 3 MB/s: steady queued bytes %d; learned RTT %v", worst, time.Duration(client.minRTT.Load()))
++	if worst > 1536*1024 {
++		t.Fatalf("RTT estimator learned its own bulk queue: %d bytes", worst)
++	}
++}
+diff --git a/session.go b/session.go
+index 2735b8d..394fce8 100644
+--- a/session.go
++++ b/session.go
+@@ -20,9 +20,13 @@ import (
+ // multiplex it into multiple streams.
+ type Session struct {
+ 	receivedBytes atomic.Uint64
+-	// minRTT is the smallest observed ping round trip in nanoseconds, 0 until
+-	// the first reply. Adaptive receive windows size stream credit from it.
+-	minRTT atomic.Int64
++	sentDataBytes atomic.Uint64
++	// minRTT is the minimum of recent ping samples, not the lifetime minimum.
++	// A path can become slower without replacing its underlying connection.
++	minRTT     atomic.Int64
++	rttLock    sync.Mutex
++	rttSamples [3]time.Duration
++	rttNext    int
+ 	// credit is the receive credit currently advertised to the peer across
+ 	// all streams, i.e. the most stream data it may still send unprompted.
+ 	// Maintained only with AdaptiveReceiveWindow.
+@@ -367,7 +371,12 @@ func (s *Session) Ping() (time.Duration, error) {
+ 	// Send the ping request
+ 	hdr := header(make([]byte, headerSize))
+ 	hdr.encode(typePing, flagSYN, 0, id)
++	idle := s.NumStreams() == 0
++	receivedBefore, sentBefore := s.receivedBytes.Load(), s.sentDataBytes.Load()
+ 	if err := s.waitForSend(hdr, nil); err != nil {
++		s.pingLock.Lock()
++		delete(s.pings, id)
++		s.pingLock.Unlock()
+ 		return 0, err
+ 	}
+ 
+@@ -385,25 +394,50 @@ func (s *Session) Ping() (time.Duration, error) {
+ 
+ 	// Compute the RTT
+ 	rtt := time.Since(start)
+-	s.observeRTT(rtt)
++	// Bulk frames ahead of a pong measure our own queue, not propagation.
++	// Only quiet probes may raise the baseline. One protocol window plus
++	// control-frame slack also permits recovery when stale credit has reduced
++	// a fast stream to the initial window per round trip.
++	const quietProbeBytes = uint64(initialStreamWindow) + 64*1024
++	quiet := s.receivedBytes.Load()-receivedBefore <= quietProbeBytes && s.sentDataBytes.Load()-sentBefore <= quietProbeBytes
++	s.observePathRTT(rtt, idle && s.NumStreams() == 0, quiet)
+ 	return rtt, nil
+ }
+ 
+-// observeRTT records a ping round trip. Only the minimum is kept: it is the
+-// queue-free path delay that adaptive receive windows are measured against.
++// Keep a short minimum filter so a single queued pong cannot enlarge every
++// stream's window, but a permanent path change is learned after three quiet
++// pings. Busy pongs cannot raise this baseline using our own bulk queue.
++// With no streams open, refresh immediately instead of penalizing idle resume.
+ func (s *Session) observeRTT(rtt time.Duration) {
++	s.observePathRTT(rtt, false, true)
++}
++
++func (s *Session) observePathRTT(rtt time.Duration, idle, quiet bool) {
+ 	if rtt <= 0 {
+ 		return
+ 	}
+-	for {
+-		old := s.minRTT.Load()
+-		if old != 0 && int64(rtt) >= old {
++	s.rttLock.Lock()
++	defer s.rttLock.Unlock()
++	if !quiet {
++		if old := s.minRTT.Load(); old > 0 && int64(rtt) >= old {
+ 			return
+ 		}
+-		if s.minRTT.CompareAndSwap(old, int64(rtt)) {
+-			return
++		// A lower value is useful even under load; discard older high samples.
++		idle = true
++	}
++	if idle {
++		s.rttSamples = [3]time.Duration{}
++		s.rttNext = 0
++	}
++	s.rttSamples[s.rttNext] = rtt
++	s.rttNext = (s.rttNext + 1) % len(s.rttSamples)
++	minimum := rtt
++	for _, sample := range s.rttSamples {
++		if sample > 0 && sample < minimum {
++			minimum = sample
+ 		}
+ 	}
++	s.minRTT.Store(int64(minimum))
+ }
+ 
+ // keepalive is a long running goroutine that periodically does
+@@ -566,7 +600,10 @@ func (s *Session) sendLoop() error {
+ 
+ 			if bodyBuf.Len() > 0 {
+ 				// Send data from a body if given
+-				_, err := s.conn.Write(bodyBuf.Bytes())
++				n, err := s.conn.Write(bodyBuf.Bytes())
++				if n > 0 {
++					s.sentDataBytes.Add(uint64(n))
++				}
+ 				if err != nil {
+ 					s.logger.Printf("[ERR] yamux: Failed to write body: %v", err)
+ 					asyncSendErr(ready.Err, err)
+diff --git a/session_rtt_test.go b/session_rtt_test.go
+new file mode 100644
+index 0000000..33c9060
+--- /dev/null
++++ b/session_rtt_test.go
+@@ -0,0 +1,72 @@
++package yamux
++
++import (
++	"io"
++	"testing"
++	"time"
++)
++
++func TestAdaptiveRTTRecoversAndFiltersTransientSpike(t *testing.T) {
++	s := new(Session)
++	s.observeRTT(60 * time.Millisecond)
++	for i := 0; i < 2; i++ {
++		s.observeRTT(180 * time.Millisecond)
++		if got := time.Duration(s.minRTT.Load()); got != 60*time.Millisecond {
++			t.Fatalf("transient spike replaced base RTT: %v", got)
++		}
++	}
++	s.observeRTT(180 * time.Millisecond)
++	if got := time.Duration(s.minRTT.Load()); got != 180*time.Millisecond {
++		t.Fatalf("permanently slower path retained stale RTT: %v", got)
++	}
++	s.observeRTT(40 * time.Millisecond)
++	s.observeRTT(0)
++	if got := time.Duration(s.minRTT.Load()); got != 40*time.Millisecond {
++		t.Fatalf("faster path or invalid sample handling: %v", got)
++	}
++}
++
++func TestAdaptiveRTTRejectsBulkQueueSamples(t *testing.T) {
++	s := new(Session)
++	s.observeRTT(60 * time.Millisecond)
++	for i := 0; i < 10; i++ {
++		s.observePathRTT(time.Second, false, false)
++	}
++	if time.Duration(s.minRTT.Load()) != 60*time.Millisecond {
++		t.Fatal("bulk queue inflated RTT")
++	}
++	s.observePathRTT(40*time.Millisecond, false, false)
++	if time.Duration(s.minRTT.Load()) != 40*time.Millisecond {
++		t.Fatal("busy lower sample ignored")
++	}
++	s.observePathRTT(120*time.Millisecond, true, true)
++	if time.Duration(s.minRTT.Load()) != 120*time.Millisecond {
++		t.Fatal("idle baseline did not refresh")
++	}
++}
++
++// A successful transport write need not wake its caller before the pong
++// arrives. Model a delayed write completion after bytes reached the peer.
++type delayedPingWriteReturn struct{ io.ReadWriteCloser }
++
++func (c delayedPingWriteReturn) Write(p []byte) (int, error) {
++	n, err := c.ReadWriteCloser.Write(p)
++	if len(p) == headerSize && p[1] == typePing {
++		time.Sleep(60 * time.Millisecond)
++	}
++	return n, err
++}
++
++func TestPingRTTIncludesWriteCompletion(t *testing.T) {
++	a, b := testConnTCP(t)
++	client, server := testClientServerConfig(t, delayedPingWriteReturn{a}, b, testConfNoKeepAlive(), testConfNoKeepAlive())
++	defer client.Close()
++	defer server.Close()
++	rtt, err := client.Ping()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if rtt < 50*time.Millisecond {
++		t.Fatalf("pong received before write completion yielded false tiny RTT: %v", rtt)
++	}
++}
+diff --git a/stream_rtt_busy_test.go b/stream_rtt_busy_test.go
+new file mode 100644
+index 0000000..cc90433
+--- /dev/null
++++ b/stream_rtt_busy_test.go
+@@ -0,0 +1,64 @@
++package yamux
++
++import (
++	"io"
++	"testing"
++	"time"
++)
++
++// Existing, continuously used streams also recover once the old small window
++// causes quiet (at most one initial window) probes; no reconnect is required.
++func TestAdaptiveRTTBusyStreamRecovers(t *testing.T) {
++	measure := func(stale bool) int64 {
++		client, server := adaptiveTestSessions(t, true, 60*time.Millisecond)
++		defer client.Close()
++		defer server.Close()
++		if _, e := client.Ping(); e != nil {
++			t.Fatal(e)
++		}
++		s, e := client.OpenStream()
++		if e != nil {
++			t.Fatal(e)
++		}
++		defer s.Close()
++		s.Write([]byte{1})
++		peer, e := server.AcceptStream()
++		if e != nil {
++			t.Fatal(e)
++		}
++		defer peer.Close()
++		io.ReadFull(peer, make([]byte, 1))
++		if stale {
++			client.observePathRTT(60*time.Millisecond, true, true)
++		}
++		client.config.KeepAliveInterval = 200 * time.Millisecond
++		go client.keepalive()
++		go func() {
++			b := make([]byte, 64*1024)
++			for {
++				if _, e := peer.Write(b); e != nil {
++					return
++				}
++			}
++		}()
++		start := time.Now()
++		s.SetReadDeadline(start.Add(10 * time.Second))
++		var steady int64
++		buf := make([]byte, 64*1024)
++		for {
++			n, e := s.Read(buf)
++			if time.Since(start) > 7*time.Second {
++				steady += int64(n)
++			}
++			if e != nil {
++				break
++			}
++		}
++		t.Logf("stale=%v final baseline=%v steady=%.2f Mbps", stale, time.Duration(client.minRTT.Load()), float64(steady)*8/3e6)
++		return steady
++	}
++	fresh, stale := measure(false), measure(true)
++	if stale*2 < fresh {
++		t.Fatalf("active stream failed to recover: %d vs %d bytes", stale, fresh)
++	}
++}
+diff --git a/stream_rtt_recovery_test.go b/stream_rtt_recovery_test.go
+new file mode 100644
+index 0000000..7f98ea7
+--- /dev/null
++++ b/stream_rtt_recovery_test.go
+@@ -0,0 +1,66 @@
++package yamux
++
++import (
++	"io"
++	"testing"
++	"time"
++)
++
++// A path delay doubling must not cost more than half of sustained throughput
++// relative to a correctly measured path with identical physical behavior.
++func TestReviewRisingRTTDoesNotCollapseThroughput(t *testing.T) {
++	measure := func(stale bool) int64 {
++		client, server := adaptiveTestSessions(t, true, 60*time.Millisecond)
++		defer client.Close()
++		defer server.Close()
++		if stale {
++			client.observeRTT(60 * time.Millisecond)
++		}
++		if _, e := client.Ping(); e != nil {
++			t.Fatal(e)
++		}
++		s, e := client.OpenStream()
++		if e != nil {
++			t.Fatal(e)
++		}
++		defer s.Close()
++		if _, e = s.Write([]byte{1}); e != nil {
++			t.Fatal(e)
++		}
++		peer, e := server.AcceptStream()
++		if e != nil {
++			t.Fatal(e)
++		}
++		defer peer.Close()
++		if _, e = io.ReadFull(peer, make([]byte, 1)); e != nil {
++			t.Fatal(e)
++		}
++		go func() {
++			b := make([]byte, 64*1024)
++			for {
++				if _, e := peer.Write(b); e != nil {
++					return
++				}
++			}
++		}()
++		start := time.Now()
++		s.SetReadDeadline(start.Add(5 * time.Second))
++		var steady int64
++		b := make([]byte, 64*1024)
++		for {
++			n, e := s.Read(b)
++			if time.Since(start) > 2*time.Second {
++				steady += int64(n)
++			}
++			if e != nil {
++				break
++			}
++		}
++		return steady
++	}
++	fresh, stale := measure(false), measure(true)
++	t.Logf("last 3 seconds: fresh RTT %.2f Mbps; previous shorter RTT %.2f Mbps", float64(fresh)*8/3e6, float64(stale)*8/3e6)
++	if stale*2 < fresh {
++		t.Fatalf("adaptive credit does not recover after path RTT doubles: %d vs %d bytes", stale, fresh)
++	}
++}

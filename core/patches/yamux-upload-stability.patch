@@ -1,0 +1,326 @@
+diff --git a/keepalive_progress_test.go b/keepalive_progress_test.go
+new file mode 100644
+index 0000000..a137ee5
+--- /dev/null
++++ b/keepalive_progress_test.go
+@@ -0,0 +1,118 @@
++package yamux
++
++import (
++	"io"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++// Model a delayed control reply while the same transport delivers application
++// data. A keepalive timeout must distinguish this from a silent dead peer.
++type delayedPongConn struct{ net.Conn }
++
++func (c delayedPongConn) Write(p []byte) (int, error) {
++	if len(p) == headerSize {
++		h := header(p)
++		if h.MsgType() == typePing && h.Flags() == flagACK {
++			return len(p), nil
++		}
++	}
++	return c.Conn.Write(p)
++}
++
++func TestKeepalivePreservesReceivingSession(t *testing.T) {
++	a, b := net.Pipe()
++	cfg := DefaultConfig()
++	cfg.LogOutput = io.Discard
++	cfg.KeepAliveInterval = 50 * time.Millisecond
++	cfg.ConnectionWriteTimeout = 200 * time.Millisecond
++	client, err := Client(a, cfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	serverCfg := DefaultConfig()
++	serverCfg.EnableKeepAlive = false
++	serverCfg.LogOutput = io.Discard
++	server, err := Server(delayedPongConn{b}, serverCfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer server.Close()
++	stream, err := client.OpenStream()
++	if err != nil {
++		t.Fatal(err)
++	}
++	peer, err := server.AcceptStream()
++	if err != nil {
++		t.Fatal(err)
++	}
++	var received atomic.Uint64
++	go func() {
++		p := make([]byte, 1)
++		for {
++			n, e := stream.Read(p)
++			received.Add(uint64(n))
++			if e != nil {
++				return
++			}
++		}
++	}()
++	stop := make(chan struct{})
++	defer func() {
++		select {
++		case <-stop:
++		default:
++			close(stop)
++		}
++	}()
++	go func() {
++		ticker := time.NewTicker(10 * time.Millisecond)
++		defer ticker.Stop()
++		for {
++			select {
++			case <-stop:
++				return
++			case <-ticker.C:
++				if _, e := peer.Write([]byte{1}); e != nil {
++					return
++				}
++			}
++		}
++	}()
++	time.Sleep(750 * time.Millisecond)
++	if client.IsClosed() {
++		t.Fatalf("keepalive killed a receiving session after %d bytes", received.Load())
++	}
++	if received.Load() < 20 {
++		t.Fatalf("insufficient live progress: %d", received.Load())
++	}
++	close(stop)
++	select {
++	case <-client.CloseChan():
++	case <-time.After(2 * time.Second):
++		t.Fatal("past receive progress masked a subsequent dead peer")
++	}
++}
++
++func TestKeepaliveStillClosesSilentSession(t *testing.T) {
++	a, b := net.Pipe()
++	defer b.Close()
++	cfg := DefaultConfig()
++	cfg.LogOutput = io.Discard
++	cfg.KeepAliveInterval = 50 * time.Millisecond
++	cfg.ConnectionWriteTimeout = 200 * time.Millisecond
++	client, err := Client(a, cfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	go io.Copy(io.Discard, b) // Accept writes but never send data or pong.
++	select {
++	case <-client.CloseChan():
++	case <-time.After(2 * time.Second):
++		t.Fatal("silent session was not closed")
++	}
++}
+diff --git a/reset_test.go b/reset_test.go
+new file mode 100644
+index 0000000..c77ebaa
+--- /dev/null
++++ b/reset_test.go
+@@ -0,0 +1,66 @@
++package yamux
++
++import (
++	"testing"
++	"time"
++)
++
++func TestResetIgnoresAlreadyReceivedFIN(t *testing.T) {
++	client, server := testClientServer(t)
++	stream, e := client.OpenStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	peer, e := server.AcceptStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer peer.Close()
++	if e := stream.Reset(); e != nil {
++		t.Fatal(e)
++	}
++	// Simulate a close timeout that was already executing when Reset stopped it.
++	stream.forceClose()
++	if e := stream.processFlags(flagFIN | flagACK); e != nil {
++		t.Fatalf("late frame killed session: %v", e)
++	}
++	if client.IsClosed() {
++		t.Fatal("shared session closed")
++	}
++	stream.SetReadDeadline(time.Now().Add(time.Second))
++	if _, e := stream.Read(make([]byte, 1)); e != ErrConnectionReset {
++		t.Fatalf("reset read=%v", e)
++	}
++	if _, e := stream.Write([]byte{1}); e != ErrConnectionReset {
++		t.Fatalf("reset write=%v", e)
++	}
++}
++
++func TestClosingInflightStreamReturnsCreditOnce(t *testing.T) {
++	client, _ := testClientServer(t)
++	// The session helper already runs a receiver, but does not Accept streams,
++	// so this outgoing SYN remains inflight until reset.
++	stream, e := client.OpenStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	if e := stream.Reset(); e != nil {
++		t.Fatal(e)
++	}
++	client.streamLock.Lock()
++	_, tracked := client.inflight[stream.id]
++	client.streamLock.Unlock()
++	if tracked {
++		t.Fatal("reset stream retained stale inflight entry")
++	}
++	// A racing timer must not consume another stream's SYN credit.
++	client.closeStream(stream.id)
++	next, e := client.OpenStream()
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer next.Reset()
++	if client.IsClosed() {
++		t.Fatal("reset closed shared session")
++	}
++}
+diff --git a/session.go b/session.go
+index 3c1a274..30a8080 100644
+--- a/session.go
++++ b/session.go
+@@ -19,6 +19,7 @@ import (
+ // Session is used to wrap a reliable ordered connection and to
+ // multiplex it into multiple streams.
+ type Session struct {
++	receivedBytes atomic.Uint64
+ 	// remoteGoAway indicates the remote side does
+ 	// not want futher connections. Must be first for alignment.
+ 	remoteGoAway int32
+@@ -100,7 +101,6 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
+ 		config:     config,
+ 		logger:     logger,
+ 		conn:       conn,
+-		bufRead:    bufio.NewReader(conn),
+ 		pings:      make(map[uint32]chan struct{}),
+ 		streams:    make(map[uint32]*Stream),
+ 		inflight:   make(map[uint32]struct{}),
+@@ -111,6 +111,7 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
+ 		sendDoneCh: make(chan struct{}),
+ 		shutdownCh: make(chan struct{}),
+ 	}
++	s.bufRead = bufio.NewReader(&receiveProgressReader{Reader: conn, received: &s.receivedBytes})
+ 	if client {
+ 		s.nextStreamID = 1
+ 	} else {
+@@ -124,6 +125,19 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
+ 	return s
+ }
+ 
++type receiveProgressReader struct {
++	io.Reader
++	received *atomic.Uint64
++}
++
++func (r *receiveProgressReader) Read(p []byte) (int, error) {
++	n, err := r.Reader.Read(p)
++	if n > 0 {
++		r.received.Add(uint64(n))
++	}
++	return n, err
++}
++
+ // IsClosed does a safe check to see if we have shutdown
+ func (s *Session) IsClosed() bool {
+ 	select {
+@@ -368,8 +382,16 @@ func (s *Session) keepalive() {
+ 	for {
+ 		select {
+ 		case <-time.After(s.config.KeepAliveInterval):
++			before := s.receivedBytes.Load()
+ 			_, err := s.Ping()
+ 			if err != nil {
++				// The reply shares an ordered transport with bulk stream data.
++				// Receiving bytes while waiting proves the peer is still reachable;
++				// a delayed pong must not destroy all of its healthy streams.
++				// Keep the ordinary write timeout and silent-peer detection intact.
++				if err == ErrTimeout && s.receivedBytes.Load() != before {
++					continue
++				}
+ 				if err != ErrSessionShutdown {
+ 					s.logger.Printf("[ERR] yamux: keepalive failed: %v", err)
+ 					s.exitErr(ErrKeepAliveTimeout)
+@@ -724,6 +746,7 @@ func (s *Session) incomingStream(id uint32) error {
+ func (s *Session) closeStream(id uint32) {
+ 	s.streamLock.Lock()
+ 	if _, ok := s.inflight[id]; ok {
++		delete(s.inflight, id)
+ 		select {
+ 		case <-s.synCh:
+ 		default:
+diff --git a/stream.go b/stream.go
+index 41a873a..82190b9 100644
+--- a/stream.go
++++ b/stream.go
+@@ -345,7 +345,28 @@ func (s *Stream) sendClose() error {
+ 	return nil
+ }
+ 
+-// Close is used to close the stream
++// Reset closes both directions immediately. Unlike Close's FIN half-close,
++// this also stops the remote producer when an application cancels a transfer.
++func (s *Stream) Reset() error {
++	s.stateLock.Lock()
++	if s.state == streamReset || s.state == streamClosed {
++		s.stateLock.Unlock()
++		return nil
++	}
++	s.state = streamReset
++	if s.closeTimer != nil {
++		s.closeTimer.Stop()
++		s.closeTimer = nil
++	}
++	s.stateLock.Unlock()
++	s.notifyWaiting()
++	s.session.closeStream(s.id)
++	hdr := header(make([]byte, headerSize))
++	hdr.encode(typeWindowUpdate, flagRST, s.id, 0)
++	return s.session.sendNoWait(hdr)
++}
++
++// Close is used to half-close the stream's write direction.
+ func (s *Stream) Close() error {
+ 	closeStream := false
+ 	s.stateLock.Lock()
+@@ -423,7 +444,9 @@ func (s *Stream) closeTimeout() {
+ // forceClose is used for when the session is exiting
+ func (s *Stream) forceClose() {
+ 	s.stateLock.Lock()
+-	s.state = streamClosed
++	if s.state != streamReset {
++		s.state = streamClosed
++	}
+ 	s.stateLock.Unlock()
+ 	s.notifyWaiting()
+ }
+@@ -433,6 +456,11 @@ func (s *Stream) forceClose() {
+ func (s *Stream) processFlags(flags uint16) error {
+ 	s.stateLock.Lock()
+ 	defer s.stateLock.Unlock()
++	// The receive loop may have looked up this stream immediately before a
++	// local Reset removed it. Late FIN/ACK must not kill unrelated streams.
++	if s.state == streamReset {
++		return nil
++	}
+ 
+ 	// Close the stream without holding the state lock
+ 	closeStream := false

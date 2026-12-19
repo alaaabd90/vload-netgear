@@ -1,0 +1,78 @@
+--- a/session.go
++++ b/session.go
+@@ -335,6 +335,10 @@
+ 	s.pings[id] = ch
+ 	s.pingLock.Unlock()
+ 
++	// Measure the whole exchange, including queueing and sending the request.
++	// A loopback reply may already be available when waitForSend returns.
++	start := time.Now()
++
+ 	// Send the ping request
+ 	hdr := header(make([]byte, headerSize))
+ 	hdr.encode(typePing, flagSYN, 0, id)
+@@ -343,7 +347,6 @@
+ 	}
+ 
+ 	// Wait for a response
+-	start := time.Now()
+ 	select {
+ 	case <-ch:
+ 	case <-time.After(s.config.ConnectionWriteTimeout):
+--- /dev/null
++++ b/session_ping_rtt_test.go
+@@ -0,0 +1,26 @@
++package yamux
++
++import (
++	"io"
++	"testing"
++	"time"
++)
++
++type delayedPingWrite struct{ io.ReadWriteCloser }
++
++func (c delayedPingWrite) Write(p []byte) (int, error) {
++	time.Sleep(50 * time.Millisecond)
++	return c.ReadWriteCloser.Write(p)
++}
++
++func TestPingIncludesRequestTransmission(t *testing.T) {
++	a, b := testConnPipe(t)
++	client, _ := testClientServerConfig(t, delayedPingWrite{a}, b, testConfNoKeepAlive(), testConfNoKeepAlive())
++	rtt, err := client.Ping()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if rtt < 50*time.Millisecond {
++		t.Fatalf("RTT omitted request transmission: %s", rtt)
++	}
++}
+--- a/session_test.go
++++ b/session_test.go
+@@ -265,11 +265,15 @@
+ func TestPing(t *testing.T) {
+ 	client, server := testClientServer(t)
+ 
++	// A loopback exchange can complete within one Windows clock tick.
++	// Success requires the peer ACK; zero elapsed ticks is not a failure.
++	// TestPingIncludesRequestTransmission separately checks elapsed timing.
++
+ 	rtt, err := client.Ping()
+ 	if err != nil {
+ 		t.Fatalf("err: %v", err)
+ 	}
+-	if rtt == 0 {
++	if rtt < 0 {
+ 		t.Fatalf("bad: %v", rtt)
+ 	}
+ 
+@@ -277,7 +281,7 @@
+ 	if err != nil {
+ 		t.Fatalf("err: %v", err)
+ 	}
+-	if rtt == 0 {
++	if rtt < 0 {
+ 		t.Fatalf("bad: %v", rtt)
+ 	}
+ }

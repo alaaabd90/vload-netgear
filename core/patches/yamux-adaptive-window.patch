@@ -1,0 +1,538 @@
+diff --git a/mux.go b/mux.go
+index d3d5b3f..347d58b 100644
+--- a/mux.go
++++ b/mux.go
+@@ -30,6 +30,13 @@ type Config struct {
+ 	// window size that we allow for a stream.
+ 	MaxStreamWindowSize uint32
+ 
++	// AdaptiveReceiveWindow sizes each stream's advertised credit from its
++	// measured consumption rate and the session's minimum ping round trip,
++	// capped by MaxStreamWindowSize. A fixed large window lets the peer queue
++	// window*streams bytes ahead of the bottleneck; that backlog delays every
++	// other stream's data and control frames on the same transport.
++	AdaptiveReceiveWindow bool
++
+ 	// StreamOpenTimeout is the maximum amount of time that a stream will
+ 	// be allowed to remain in pending state while waiting for an ack from the peer.
+ 	// Once the timeout is reached the session will be gracefully closed.
+diff --git a/session.go b/session.go
+index 2ae67e1..727ae9f 100644
+--- a/session.go
++++ b/session.go
+@@ -20,6 +20,13 @@ import (
+ // multiplex it into multiple streams.
+ type Session struct {
+ 	receivedBytes atomic.Uint64
++	// minRTT is the smallest observed ping round trip in nanoseconds, 0 until
++	// the first reply. Adaptive receive windows size stream credit from it.
++	minRTT atomic.Int64
++	// credit is the receive credit currently advertised to the peer across
++	// all streams, i.e. the most stream data it may still send unprompted.
++	// Maintained only with AdaptiveReceiveWindow.
++	credit atomic.Int64
+ 	// remoteGoAway indicates the remote side does
+ 	// not want futher connections. Must be first for alignment.
+ 	remoteGoAway int32
+@@ -119,6 +126,10 @@ func newSession(config *Config, conn io.ReadWriteCloser, client bool) *Session {
+ 	}
+ 	go s.recv()
+ 	go s.send()
++	if config.AdaptiveReceiveWindow {
++		// Learn the path delay before bulk data can queue behind it.
++		go s.Ping()
++	}
+ 	if config.EnableKeepAlive {
+ 		go s.keepalive()
+ 	}
+@@ -370,7 +381,26 @@ func (s *Session) Ping() (time.Duration, error) {
+ 	}
+ 
+ 	// Compute the RTT
+-	return time.Since(start), nil
++	rtt := time.Since(start)
++	s.observeRTT(rtt)
++	return rtt, nil
++}
++
++// observeRTT records a ping round trip. Only the minimum is kept: it is the
++// queue-free path delay that adaptive receive windows are measured against.
++func (s *Session) observeRTT(rtt time.Duration) {
++	if rtt <= 0 {
++		return
++	}
++	for {
++		old := s.minRTT.Load()
++		if old != 0 && int64(rtt) >= old {
++			return
++		}
++		if s.minRTT.CompareAndSwap(old, int64(rtt)) {
++			return
++		}
++	}
+ }
+ 
+ // keepalive is a long running goroutine that periodically does
+@@ -742,6 +772,7 @@ func (s *Session) incomingStream(id uint32) error {
+ // was not yet established, then this will give the credit back.
+ func (s *Session) closeStream(id uint32) {
+ 	s.streamLock.Lock()
++	stream := s.streams[id]
+ 	if _, ok := s.inflight[id]; ok {
+ 		delete(s.inflight, id)
+ 		select {
+@@ -752,6 +783,9 @@ func (s *Session) closeStream(id uint32) {
+ 	}
+ 	delete(s.streams, id)
+ 	s.streamLock.Unlock()
++	if stream != nil {
++		stream.releaseCredit()
++	}
+ }
+ 
+ // establishStream is used to mark a stream that was in the
+diff --git a/stream.go b/stream.go
+index 82190b9..32c4bdf 100644
+--- a/stream.go
++++ b/stream.go
+@@ -41,6 +41,12 @@ type Stream struct {
+ 	recvLock             sync.Mutex
+ 	receivingFrame       bool // protected by recvLock
+ 	deferredWindowUpdate bool // protected by recvLock
++	// Adaptive receive window state, protected by recvLock.
++	consumed     uint64    // bytes read by the application since sampleStart
++	sampleStart  time.Time // start of the current consumption sample
++	consumeRate  float64   // filtered application consumption, bytes per second
++	initialGrant bool      // the one-time burst grant has not been made yet
++	creditGone   bool      // credit was released from the session total
+ 
+ 	controlHdr     header
+ 	controlErr     chan error
+@@ -83,9 +89,28 @@ func newStream(session *Session, id uint32, state streamState) *Stream {
+ 	}
+ 	s.readDeadline.Store(time.Time{})
+ 	s.writeDeadline.Store(time.Time{})
++	if session.config.AdaptiveReceiveWindow {
++		// The protocol's initial window is implicitly granted to the peer.
++		s.initialGrant = true
++		session.credit.Add(int64(initialStreamWindow))
++	}
+ 	return s
+ }
+ 
++// releaseCredit removes the stream's unused credit from the session total
++// once the stream is gone; the peer will not send more for it.
++func (s *Stream) releaseCredit() {
++	if !s.session.config.AdaptiveReceiveWindow {
++		return
++	}
++	s.recvLock.Lock()
++	if !s.creditGone {
++		s.creditGone = true
++		s.session.credit.Add(-int64(s.recvWindow))
++	}
++	s.recvLock.Unlock()
++}
++
+ // Session returns the associated stream session
+ func (s *Stream) Session() *Session {
+ 	return s.session
+@@ -131,6 +156,7 @@ START:
+ 
+ 	// Read any bytes
+ 	n, _ = s.recvBuf.Read(b)
++	s.consumed += uint64(n)
+ 	s.recvLock.Unlock()
+ 
+ 	// Send a window update potentially
+@@ -280,7 +306,6 @@ func (s *Stream) sendWindowUpdateMode(queued bool) error {
+ 	}
+ 
+ 	// Determine the delta update
+-	max := s.session.config.MaxStreamWindowSize
+ 	var bufLen uint32
+ 	s.recvLock.Lock()
+ 	// A peer may close immediately after sending this frame. Do not let a
+@@ -290,22 +315,37 @@ func (s *Stream) sendWindowUpdateMode(queued bool) error {
+ 		s.recvLock.Unlock()
+ 		return nil
+ 	}
++	max := s.receiveWindowTargetLocked(time.Now())
+ 	if s.recvBuf != nil {
+ 		bufLen = uint32(s.recvBuf.Len())
+ 	}
+-	delta := (max - bufLen) - s.recvWindow
++	// An adaptive target can fall below credit already granted. Granted
++	// credit cannot be revoked; advertise nothing until it is consumed.
++	var delta uint32
++	if max > bufLen && max-bufLen > s.recvWindow {
++		delta = (max - bufLen) - s.recvWindow
++	}
+ 
+ 	// Determine the flags if any
+ 	flags := s.sendFlags()
+ 
+-	// Check if we can omit the update
+-	if delta < (max/2) && flags == 0 {
++	// Check if we can omit the update. Adaptive windows are small near the
++	// bottleneck's delay; refill them in quarters so credit never runs dry
++	// for a whole round trip.
++	threshold := max / 2
++	if s.session.config.AdaptiveReceiveWindow {
++		threshold = max / 4
++	}
++	if delta < threshold && flags == 0 {
+ 		s.recvLock.Unlock()
+ 		return nil
+ 	}
+ 
+ 	// Update our window
+ 	s.recvWindow += delta
++	if s.session.config.AdaptiveReceiveWindow && !s.creditGone {
++		s.session.credit.Add(int64(delta))
++	}
+ 	s.recvLock.Unlock()
+ 
+ 	// Send the header
+@@ -327,6 +367,73 @@ func (s *Stream) sendWindowUpdateMode(queued bool) error {
+ 	return nil
+ }
+ 
++const (
++	// adaptiveDefaultRTT bounds the first credit grants of a session whose
++	// path delay has not been measured yet.
++	adaptiveDefaultRTT = 100 * time.Millisecond
++	// adaptiveMinSample keeps consumption samples above timer and scheduling
++	// granularity on fast local paths.
++	adaptiveMinSample = 25 * time.Millisecond
++	// adaptiveRateDecay is applied to the previous rate once per sample in
++	// which the application read less, so brief read pauses do not collapse a
++	// busy stream's credit.
++	adaptiveRateDecay = 0.75
++	// adaptiveSessionBurst is the total credit new streams may claim on a
++	// transport before their own consumption rate has been measured.
++	adaptiveSessionBurst = 2 * 1024 * 1024
++)
++
++// receiveWindowTargetLocked returns the credit this stream should have
++// outstanding. With adaptive windows it is twice the bytes the application
++// consumes in one minimum round trip: enough to double per round trip while
++// the path is queue-free, and self-limiting at about one bandwidth-delay
++// product of queue once the path delay inflates. recvLock must be held.
++func (s *Stream) receiveWindowTargetLocked(now time.Time) uint32 {
++	config := s.session.config
++	max := config.MaxStreamWindowSize
++	if !config.AdaptiveReceiveWindow {
++		return max
++	}
++	rtt := time.Duration(s.session.minRTT.Load())
++	if rtt <= 0 {
++		rtt = adaptiveDefaultRTT
++	}
++	interval := rtt
++	if interval < adaptiveMinSample {
++		interval = adaptiveMinSample
++	}
++	if s.sampleStart.IsZero() {
++		s.sampleStart = now
++	} else if elapsed := now.Sub(s.sampleStart); elapsed >= interval {
++		sample := float64(s.consumed) / elapsed.Seconds()
++		if decayed := s.consumeRate * adaptiveRateDecay; sample < decayed {
++			sample = decayed
++		}
++		s.consumeRate = sample
++		s.consumed = 0
++		s.sampleStart = now
++	}
++	target := 2 * s.consumeRate * rtt.Seconds()
++	if s.initialGrant {
++		// A new stream has no rate yet. Let it burst into whatever part of
++		// the session's burst budget is not already outstanding, so a short
++		// response on an idle transport arrives in one round trip, while a
++		// stream opened on a backlogged transport adds no further queue.
++		s.initialGrant = false
++		others := s.session.credit.Load() - int64(s.recvWindow)
++		if burst := float64(adaptiveSessionBurst - others); burst > target {
++			target = burst
++		}
++	}
++	if target < float64(initialStreamWindow) {
++		return initialStreamWindow
++	}
++	if target > float64(max) {
++		return max
++	}
++	return uint32(target)
++}
++
+ // sendClose is used to send a FIN
+ func (s *Stream) sendClose() error {
+ 	s.controlHdrLock.Lock()
+@@ -576,6 +683,9 @@ func (s *Stream) readData(hdr header, flags uint16, conn io.Reader) (result erro
+ 			}
+ 			s.recvBuf.Write(scratch[:n])
+ 			s.recvWindow -= uint32(n)
++			if s.session.config.AdaptiveReceiveWindow && !s.creditGone {
++				s.session.credit.Add(-int64(n))
++			}
+ 			s.recvLock.Unlock()
+ 			remaining -= uint32(n)
+ 			asyncNotify(s.recvNotifyCh)
+diff --git a/stream_adaptive_test.go b/stream_adaptive_test.go
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/stream_adaptive_test.go
+@@ -0,0 +1,252 @@
++package yamux
++
++import (
++	"io"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++// delayConn delivers every write after a fixed one-way delay, preserving order.
++type delayConn struct {
++	io.ReadWriteCloser
++	delay   time.Duration
++	queue   chan delayedChunk
++	closeMu sync.Once
++	done    chan struct{}
++}
++
++type delayedChunk struct {
++	due  time.Time
++	data []byte
++}
++
++func newDelayConn(conn io.ReadWriteCloser, delay time.Duration) *delayConn {
++	c := &delayConn{ReadWriteCloser: conn, delay: delay, queue: make(chan delayedChunk, 4096), done: make(chan struct{})}
++	go func() {
++		for {
++			select {
++			case chunk := <-c.queue:
++				time.Sleep(time.Until(chunk.due))
++				if _, err := c.ReadWriteCloser.Write(chunk.data); err != nil {
++					return
++				}
++			case <-c.done:
++				return
++			}
++		}
++	}()
++	return c
++}
++
++func (c *delayConn) Write(b []byte) (int, error) {
++	data := append([]byte(nil), b...)
++	select {
++	case c.queue <- delayedChunk{due: time.Now().Add(c.delay), data: data}:
++		return len(b), nil
++	case <-c.done:
++		return 0, io.ErrClosedPipe
++	}
++}
++
++func (c *delayConn) Close() error {
++	c.closeMu.Do(func() { close(c.done) })
++	return c.ReadWriteCloser.Close()
++}
++
++func adaptiveTestSessions(t *testing.T, adaptive bool, oneWay time.Duration) (*Session, *Session) {
++	clientConn, serverConn := testConnTCP(t)
++	clientConf, serverConf := testConfNoKeepAlive(), testConfNoKeepAlive()
++	clientConf.ConnectionWriteTimeout = 5 * time.Second
++	serverConf.ConnectionWriteTimeout = 5 * time.Second
++	clientConf.MaxStreamWindowSize = 8 * 1024 * 1024
++	clientConf.AdaptiveReceiveWindow = adaptive
++	return testClientServerConfig(t, newDelayConn(clientConn, oneWay), newDelayConn(serverConn, oneWay), clientConf, serverConf)
++}
++
++// The peer may only queue about one bandwidth-delay product ahead of a slow
++// reader, not the full window. A fixed window lets it queue the whole cap.
++func TestAdaptiveReceiveWindowBoundsBacklogForSlowReader(t *testing.T) {
++	measure := func(adaptive bool) (int64, int64) {
++		client, server := adaptiveTestSessions(t, adaptive, 20*time.Millisecond)
++		if adaptive {
++			if _, err := client.Ping(); err != nil {
++				t.Fatal(err)
++			}
++		}
++		stream, err := client.OpenStream()
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer stream.Close()
++		if _, err = stream.Write([]byte{1}); err != nil {
++			t.Fatal(err)
++		}
++		peer, err := server.AcceptStream()
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer peer.Close()
++		if _, err = io.ReadFull(peer, make([]byte, 1)); err != nil {
++			t.Fatal(err)
++		}
++		var written atomic.Int64
++		go func() {
++			chunk := make([]byte, 32*1024)
++			for {
++				n, err := peer.Write(chunk)
++				written.Add(int64(n))
++				if err != nil {
++					return
++				}
++			}
++		}()
++		var read, worst, steady int64
++		buf := make([]byte, 64*1024)
++		start := time.Now()
++		for time.Since(start) < 3*time.Second {
++			time.Sleep(20 * time.Millisecond)
++			n, err := io.ReadFull(stream, buf)
++			if err != nil {
++				t.Fatal(err)
++			}
++			read += int64(n)
++			backlog := written.Load() - read
++			if backlog > worst {
++				worst = backlog
++			}
++			// The initial burst grant has been consumed by now.
++			if time.Since(start) > 2*time.Second && backlog > steady {
++				steady = backlog
++			}
++		}
++		return worst, steady
++	}
++	fixedWorst, fixedSteady := measure(false)
++	worst, steady := measure(true)
++	t.Logf("sender backlog: fixed worst=%d steady=%d; adaptive worst=%d steady=%d", fixedWorst, fixedSteady, worst, steady)
++	if worst > adaptiveSessionBurst+512*1024 {
++		t.Fatalf("adaptive window let the peer queue %d bytes, beyond the initial burst", worst)
++	}
++	if steady > 1024*1024 {
++		t.Fatalf("adaptive window kept %d bytes queued ahead of a 3 MB/s reader", steady)
++	}
++	if fixedSteady < 4*steady {
++		t.Fatalf("expected fixed window backlog (%d) to far exceed adaptive (%d)", fixedSteady, steady)
++	}
++}
++
++// A fast reader on a delayed path must grow well past the protocol's
++// initial 256 KiB window instead of being held at one window per round trip.
++// Compared with a fixed 256 KiB control in the same run, so CPU-heavy modes
++// such as the race detector slow both transfers alike.
++func TestAdaptiveReceiveWindowGrowsForFastReader(t *testing.T) {
++	transfer := func(adaptive bool) time.Duration {
++		client, server := adaptiveTestSessions(t, adaptive, 25*time.Millisecond)
++		if adaptive {
++			if _, err := client.Ping(); err != nil {
++				t.Fatal(err)
++			}
++		} else {
++			client.config.MaxStreamWindowSize = initialStreamWindow
++		}
++		stream, err := client.OpenStream()
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer stream.Close()
++		if _, err = stream.Write([]byte{1}); err != nil {
++			t.Fatal(err)
++		}
++		peer, err := server.AcceptStream()
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer peer.Close()
++		if _, err = io.ReadFull(peer, make([]byte, 1)); err != nil {
++			t.Fatal(err)
++		}
++		const total = 24 * 1024 * 1024
++		go func() {
++			chunk := make([]byte, 64*1024)
++			for sent := 0; sent < total; sent += len(chunk) {
++				if _, err := peer.Write(chunk); err != nil {
++					return
++				}
++			}
++		}()
++		start := time.Now()
++		if _, err = io.ReadFull(stream, make([]byte, total)); err != nil {
++			t.Fatal(err)
++		}
++		return time.Since(start)
++	}
++	fixed := transfer(false)
++	grown := transfer(true)
++	// The fixed window needs about 96 round trips (4.8 s) for 24 MiB.
++	t.Logf("24 MiB over 50 ms RTT: fixed 256 KiB window %v, adaptive %v", fixed, grown)
++	if grown*2 > fixed {
++		t.Fatalf("adaptive window did not grow: %v vs fixed %v", grown, fixed)
++	}
++}
++
++// Credit already granted cannot be revoked. A shrinking target must not
++// underflow the window-update delta and grant gigabytes.
++func TestAdaptiveReceiveWindowShrinkDoesNotUnderflow(t *testing.T) {
++	client, _ := adaptiveTestSessions(t, true, 0)
++	stream := newStream(client, 99, streamEstablished)
++	stream.recvLock.Lock()
++	stream.initialGrant = false
++	client.credit.Add(int64(4*1024*1024 - stream.recvWindow))
++	stream.recvWindow = 4 * 1024 * 1024
++	stream.recvLock.Unlock()
++	if err := stream.sendWindowUpdate(); err != nil {
++		t.Fatal(err)
++	}
++	stream.recvLock.Lock()
++	defer stream.recvLock.Unlock()
++	if stream.recvWindow != 4*1024*1024 {
++		t.Fatalf("shrinking target changed granted window to %d", stream.recvWindow)
++	}
++}
++
++// Session credit must return to zero once streams finish, or later streams
++// would see a phantom backlog and lose their initial burst.
++func TestAdaptiveReceiveWindowCreditReleasedOnClose(t *testing.T) {
++	client, server := adaptiveTestSessions(t, true, 0)
++	for i := 0; i < 8; i++ {
++		stream, err := client.OpenStream()
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err = stream.Write([]byte{1}); err != nil {
++			t.Fatal(err)
++		}
++		peer, err := server.AcceptStream()
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err = io.ReadFull(peer, make([]byte, 1)); err != nil {
++			t.Fatal(err)
++		}
++		if _, err = peer.Write(make([]byte, 300*1024)); err != nil {
++			t.Fatal(err)
++		}
++		if _, err = io.ReadFull(stream, make([]byte, 300*1024)); err != nil {
++			t.Fatal(err)
++		}
++		peer.Close()
++		stream.Close()
++	}
++	deadline := time.Now().Add(3 * time.Second)
++	for client.NumStreams() != 0 && time.Now().Before(deadline) {
++		time.Sleep(10 * time.Millisecond)
++	}
++	if n := client.NumStreams(); n != 0 {
++		t.Fatalf("%d streams still open", n)
++	}
++	if credit := client.credit.Load(); credit != 0 {
++		t.Fatalf("session credit leaked: %d", credit)
++	}
++}

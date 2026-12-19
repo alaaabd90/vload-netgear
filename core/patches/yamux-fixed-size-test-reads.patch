@@ -1,0 +1,55 @@
+--- a/session_test.go
++++ b/session_test.go
+@@ -547,7 +547,7 @@
+ 
+ 		buf := make([]byte, 4)
+ 		for i := 0; i < 1000; i++ {
+-			n, err := stream.Read(buf)
++			n, err := io.ReadFull(stream, buf)
+ 			if err != nil {
+ 				errCh <- err
+ 				return
+@@ -641,7 +641,7 @@
+ 		var sz int
+ 		buf := make([]byte, recvSize)
+ 		for i := 0; i < sendSize/recvSize; i++ {
+-			n, err := stream.Read(buf)
++			n, err := io.ReadFull(stream, buf)
+ 			if err != nil {
+ 				errCh <- err
+ 				return
+@@ -795,7 +795,7 @@
+ 		buf := make([]byte, 4)
+ 		for {
+ 			// Read the 'ping'
+-			n, err := stream.Read(buf)
++			n, err := io.ReadFull(stream, buf)
+ 			if err == io.EOF {
+ 				errCh <- nil
+ 				return
+@@ -850,7 +850,7 @@
+ 			}
+ 
+ 			// Read the 'pong'
+-			n, err = stream.Read(buf)
++			n, err = io.ReadFull(stream, buf)
+ 			if err != nil {
+ 				errCh <- err
+ 				return
+--- a/session_test.go
++++ b/session_test.go
+@@ -712,7 +712,13 @@
+ }
+ 
+ func TestManyStreams(t *testing.T) {
+-	client, server := testClientServer(t)
++	clientConn, serverConn := testConnTLS(t)
++	clientConf, serverConf := testConf(), testConf()
++	// This test stresses 50 concurrent streams, not the 250 ms timeout.
++	// Keep keepalive enabled, allowing race-instrumented CI scheduling delays.
++	clientConf.ConnectionWriteTimeout = 5 * time.Second
++	serverConf.ConnectionWriteTimeout = 5 * time.Second
++	client, server := testClientServerConfig(t, clientConn, serverConn, clientConf, serverConf)
+ 
+ 	const streams = 50
+ 

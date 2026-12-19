@@ -1,0 +1,1876 @@
+{
+  "socks": [
+    {
+      "path": "version",
+      "title": "Version",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "username",
+      "title": "Username (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "udp_over_tcp.enabled",
+      "title": "UDP over TCP",
+      "category": "sing-box server",
+      "summary": ""
+    }
+  ],
+  "http": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "username",
+      "title": "Username (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "uuid",
+      "title": "User ID",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "alter_id",
+      "title": "Alter ID",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "security",
+      "title": "Encryption",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "packet_encoding",
+      "title": "Packet Encoding",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tcp_fast_open",
+      "title": "TCP Fast Open",
+      "category": "Server Settings",
+      "summary": "Saves one round-trip on new connections to a server you've\n        already connected to. The server must also have TCP Fast Open enabled, otherwise this has\n        no effect."
+    },
+    {
+      "path": "$network",
+      "title": "Network",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.host",
+      "title": "HTTP Host",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.path",
+      "title": "HTTP Path",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "$tlsMode",
+      "title": "Transport layer encryption",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.max_early_data",
+      "title": "Max early data",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.early_data_header_name",
+      "title": "Early Data Header Name",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.alpn",
+      "title": "Application-Layer Protocol Negotiation",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "TLS Security Settings",
+      "summary": "Disable certificate checking. When enabled, this configuration\n        is as secure as plaintext"
+    },
+    {
+      "path": "tls.fragment",
+      "title": "SNI Fragmentation",
+      "category": "TLS Security Settings",
+      "summary": "Split the TLS handshake across multiple packets to evade\n        SNI-based filtering. May reduce connection speed"
+    },
+    {
+      "path": "tls.utls.fingerprint",
+      "title": "uTLS fingerprint",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.reality.public_key",
+      "title": "Reality Public Key",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.reality.short_id",
+      "title": "Reality ShortId",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.enabled",
+      "title": "Enable Multiplexer",
+      "category": "Mulitplex",
+      "summary": "Mux is designed to reduce TCP handshake latency, not to increase\n        connection throughput. Using Mux to watch videos, download or speed measurement is usually counter\n        productive. If the server does not support it, you will not be able to access the Internet."
+    },
+    {
+      "path": "multiplex.protocol",
+      "title": "Mux protocol",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.max_connections",
+      "title": "Mux Concurrent Connections",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.padding",
+      "title": "Padding",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "tls.ech.enabled",
+      "title": "Enable",
+      "category": "ECH",
+      "summary": ""
+    },
+    {
+      "path": "tls.ech.config",
+      "title": "ECH Config",
+      "category": "ECH",
+      "summary": ""
+    }
+  ],
+  "vless": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "username",
+      "title": "Username (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "uuid",
+      "title": "User ID",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "alter_id",
+      "title": "Alter ID",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "security",
+      "title": "Encryption",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "flow",
+      "title": "Flow (VLESS Sub-protocol)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "packet_encoding",
+      "title": "Packet Encoding",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tcp_fast_open",
+      "title": "TCP Fast Open",
+      "category": "Server Settings",
+      "summary": "Saves one round-trip on new connections to a server you've\n        already connected to. The server must also have TCP Fast Open enabled, otherwise this has\n        no effect."
+    },
+    {
+      "path": "$network",
+      "title": "Network",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.host",
+      "title": "HTTP Host",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.path",
+      "title": "HTTP Path",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "$tlsMode",
+      "title": "Transport layer encryption",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.max_early_data",
+      "title": "Max early data",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.early_data_header_name",
+      "title": "Early Data Header Name",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.alpn",
+      "title": "Application-Layer Protocol Negotiation",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "TLS Security Settings",
+      "summary": "Disable certificate checking. When enabled, this configuration\n        is as secure as plaintext"
+    },
+    {
+      "path": "tls.fragment",
+      "title": "SNI Fragmentation",
+      "category": "TLS Security Settings",
+      "summary": "Split the TLS handshake across multiple packets to evade\n        SNI-based filtering. May reduce connection speed"
+    },
+    {
+      "path": "tls.utls.fingerprint",
+      "title": "uTLS fingerprint",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.reality.public_key",
+      "title": "Reality Public Key",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.reality.short_id",
+      "title": "Reality ShortId",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.enabled",
+      "title": "Enable Multiplexer",
+      "category": "Mulitplex",
+      "summary": "Mux is designed to reduce TCP handshake latency, not to increase\n        connection throughput. Using Mux to watch videos, download or speed measurement is usually counter\n        productive. If the server does not support it, you will not be able to access the Internet."
+    },
+    {
+      "path": "multiplex.protocol",
+      "title": "Mux protocol",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.max_connections",
+      "title": "Mux Concurrent Connections",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.padding",
+      "title": "Padding",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "tls.ech.enabled",
+      "title": "Enable",
+      "category": "ECH",
+      "summary": ""
+    },
+    {
+      "path": "tls.ech.config",
+      "title": "ECH Config",
+      "category": "ECH",
+      "summary": ""
+    }
+  ],
+  "vmess": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "username",
+      "title": "Username (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "uuid",
+      "title": "User ID",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "alter_id",
+      "title": "Alter ID",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "security",
+      "title": "Encryption",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "packet_encoding",
+      "title": "Packet Encoding",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tcp_fast_open",
+      "title": "TCP Fast Open",
+      "category": "Server Settings",
+      "summary": "Saves one round-trip on new connections to a server you've\n        already connected to. The server must also have TCP Fast Open enabled, otherwise this has\n        no effect."
+    },
+    {
+      "path": "$network",
+      "title": "Network",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.host",
+      "title": "HTTP Host",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.path",
+      "title": "HTTP Path",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "$tlsMode",
+      "title": "Transport layer encryption",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.max_early_data",
+      "title": "Max early data",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.early_data_header_name",
+      "title": "Early Data Header Name",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.alpn",
+      "title": "Application-Layer Protocol Negotiation",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "TLS Security Settings",
+      "summary": "Disable certificate checking. When enabled, this configuration\n        is as secure as plaintext"
+    },
+    {
+      "path": "tls.fragment",
+      "title": "SNI Fragmentation",
+      "category": "TLS Security Settings",
+      "summary": "Split the TLS handshake across multiple packets to evade\n        SNI-based filtering. May reduce connection speed"
+    },
+    {
+      "path": "tls.utls.fingerprint",
+      "title": "uTLS fingerprint",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.reality.public_key",
+      "title": "Reality Public Key",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.reality.short_id",
+      "title": "Reality ShortId",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.enabled",
+      "title": "Enable Multiplexer",
+      "category": "Mulitplex",
+      "summary": "Mux is designed to reduce TCP handshake latency, not to increase\n        connection throughput. Using Mux to watch videos, download or speed measurement is usually counter\n        productive. If the server does not support it, you will not be able to access the Internet."
+    },
+    {
+      "path": "multiplex.protocol",
+      "title": "Mux protocol",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.max_connections",
+      "title": "Mux Concurrent Connections",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.padding",
+      "title": "Padding",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "tls.ech.enabled",
+      "title": "Enable",
+      "category": "ECH",
+      "summary": ""
+    },
+    {
+      "path": "tls.ech.config",
+      "title": "ECH Config",
+      "category": "ECH",
+      "summary": ""
+    }
+  ],
+  "trojan": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "username",
+      "title": "Username (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "uuid",
+      "title": "User ID",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "alter_id",
+      "title": "Alter ID",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "security",
+      "title": "Encryption",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "packet_encoding",
+      "title": "Packet Encoding",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tcp_fast_open",
+      "title": "TCP Fast Open",
+      "category": "Server Settings",
+      "summary": "Saves one round-trip on new connections to a server you've\n        already connected to. The server must also have TCP Fast Open enabled, otherwise this has\n        no effect."
+    },
+    {
+      "path": "$network",
+      "title": "Network",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.host",
+      "title": "HTTP Host",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.path",
+      "title": "HTTP Path",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "$tlsMode",
+      "title": "Transport layer encryption",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.max_early_data",
+      "title": "Max early data",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.early_data_header_name",
+      "title": "Early Data Header Name",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.alpn",
+      "title": "Application-Layer Protocol Negotiation",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "TLS Security Settings",
+      "summary": "Disable certificate checking. When enabled, this configuration\n        is as secure as plaintext"
+    },
+    {
+      "path": "tls.fragment",
+      "title": "SNI Fragmentation",
+      "category": "TLS Security Settings",
+      "summary": "Split the TLS handshake across multiple packets to evade\n        SNI-based filtering. May reduce connection speed"
+    },
+    {
+      "path": "tls.utls.fingerprint",
+      "title": "uTLS fingerprint",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.reality.public_key",
+      "title": "Reality Public Key",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.reality.short_id",
+      "title": "Reality ShortId",
+      "category": "TLS Camouflage Settings",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.enabled",
+      "title": "Enable Multiplexer",
+      "category": "Mulitplex",
+      "summary": "Mux is designed to reduce TCP handshake latency, not to increase\n        connection throughput. Using Mux to watch videos, download or speed measurement is usually counter\n        productive. If the server does not support it, you will not be able to access the Internet."
+    },
+    {
+      "path": "multiplex.protocol",
+      "title": "Mux protocol",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.max_connections",
+      "title": "Mux Concurrent Connections",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "multiplex.padding",
+      "title": "Padding",
+      "category": "Mulitplex",
+      "summary": ""
+    },
+    {
+      "path": "tls.ech.enabled",
+      "title": "Enable",
+      "category": "ECH",
+      "summary": ""
+    },
+    {
+      "path": "tls.ech.config",
+      "title": "ECH Config",
+      "category": "ECH",
+      "summary": ""
+    }
+  ],
+  "shadowsocks": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "method",
+      "title": "Encrypt Method",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "udp_over_tcp.enabled",
+      "title": "UDP over TCP",
+      "category": "sing-box server",
+      "summary": ""
+    }
+  ],
+  "anytls": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.alpn",
+      "title": "Application-Layer Protocol Negotiation",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.utls.fingerprint",
+      "title": "uTLS fingerprint",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "idle_session_check_interval",
+      "title": "Idle Session Check Interval",
+      "category": "Idle Session Pool (optional)",
+      "summary": "Seconds. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "idle_session_timeout",
+      "title": "Idle Session Timeout",
+      "category": "Idle Session Pool (optional)",
+      "summary": "Seconds. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "min_idle_session",
+      "title": "Min Idle Session",
+      "category": "Idle Session Pool (optional)",
+      "summary": "Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "client_metadata",
+      "title": "Client Metadata",
+      "category": "Idle Session Pool (optional)",
+      "summary": ""
+    }
+  ],
+  "hysteria": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "obfs",
+      "title": "Obfuscation Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "auth_str",
+      "title": "Authentication Payload",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "protocol",
+      "title": "Protocol",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.alpn",
+      "title": "Application-Layer Protocol Negotiation",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "Server Settings",
+      "summary": "Disable certificate checking. When enabled, this configuration\n        is as secure as plaintext"
+    },
+    {
+      "path": "up_mbps",
+      "title": "Max Upload Speed (in Mbps)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "down_mbps",
+      "title": "Max Download Speed (in Mbps)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "recv_window_conn",
+      "title": "QUIC Stream Receive Window",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "recv_window",
+      "title": "QUIC Connection Receive Window",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "disable_mtu_discovery",
+      "title": "Disable Path MTU Discovery",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "hop_interval",
+      "title": "Port Hopping Interval(second)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "hop_interval_max",
+      "title": "Hop Interval Max (seconds)",
+      "category": "Server Settings",
+      "summary": "Optional, randomizes hop interval between the two values. Leave blank/0 to disable."
+    },
+    {
+      "path": "obfs.type",
+      "title": "Obfuscation Type",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "obfs.gecko_min_packet_size",
+      "title": "Gecko Min Packet Size",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "obfs.gecko_max_packet_size",
+      "title": "Gecko Max Packet Size",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "bbr_profile",
+      "title": "BBR Profile",
+      "category": "Server Settings",
+      "summary": "Optional, leave unset for sing-box's default"
+    },
+    {
+      "path": "disable_chrome_parrot",
+      "title": "Disable Chrome QUIC Fingerprint Parroting",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "quic_idle_timeout",
+      "title": "QUIC Idle Timeout",
+      "category": "Server Settings",
+      "summary": "Seconds. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "quic_keep_alive_period",
+      "title": "QUIC Keep-Alive Period",
+      "category": "Server Settings",
+      "summary": "Seconds. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "quic_max_concurrent_streams",
+      "title": "QUIC Max Concurrent Streams",
+      "category": "Server Settings",
+      "summary": "Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "quic_initial_packet_size",
+      "title": "QUIC Initial Packet Size",
+      "category": "Server Settings",
+      "summary": "Leave blank/0 for sing-box's default."
+    }
+  ],
+  "hysteria2": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "$serverPorts",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "obfs.password",
+      "title": "Obfuscation Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Authentication Payload",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "protocol",
+      "title": "Protocol",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.alpn",
+      "title": "Application-Layer Protocol Negotiation",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "Server Settings",
+      "summary": "Disable certificate checking. When enabled, this configuration\n        is as secure as plaintext"
+    },
+    {
+      "path": "up_mbps",
+      "title": "Max Upload Speed (in Mbps)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "down_mbps",
+      "title": "Max Download Speed (in Mbps)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "recv_window_conn",
+      "title": "QUIC Stream Receive Window",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "recv_window",
+      "title": "QUIC Connection Receive Window",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "disable_mtu_discovery",
+      "title": "Disable Path MTU Discovery",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "hop_interval",
+      "title": "Port Hopping Interval(second)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "hop_interval_max",
+      "title": "Hop Interval Max (seconds)",
+      "category": "Server Settings",
+      "summary": "Optional, randomizes hop interval between the two values. Leave blank/0 to disable."
+    },
+    {
+      "path": "obfs.type",
+      "title": "Obfuscation Type",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "obfs.gecko_min_packet_size",
+      "title": "Gecko Min Packet Size",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "obfs.gecko_max_packet_size",
+      "title": "Gecko Max Packet Size",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "bbr_profile",
+      "title": "BBR Profile",
+      "category": "Server Settings",
+      "summary": "Optional, leave unset for sing-box's default"
+    },
+    {
+      "path": "disable_chrome_parrot",
+      "title": "Disable Chrome QUIC Fingerprint Parroting",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "quic_idle_timeout",
+      "title": "QUIC Idle Timeout",
+      "category": "Server Settings",
+      "summary": "Seconds. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "quic_keep_alive_period",
+      "title": "QUIC Keep-Alive Period",
+      "category": "Server Settings",
+      "summary": "Seconds. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "quic_max_concurrent_streams",
+      "title": "QUIC Max Concurrent Streams",
+      "category": "Server Settings",
+      "summary": "Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "quic_initial_packet_size",
+      "title": "QUIC Initial Packet Size",
+      "category": "Server Settings",
+      "summary": "Leave blank/0 for sing-box's default."
+    }
+  ],
+  "tuic": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "uuid",
+      "title": "User ID",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.alpn",
+      "title": "Application-Layer Protocol Negotiation",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "udp_relay_mode",
+      "title": "UDP Relay Mode",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "congestion_control",
+      "title": "Congestion Controller",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.disable_sni",
+      "title": "Disable SNI",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "zero_rtt_handshake",
+      "title": "Enable 0-RTT QUIC handshake",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "quic_idle_timeout",
+      "title": "Idle Timeout",
+      "category": "QUIC Options (optional)",
+      "summary": "Seconds. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "quic_keep_alive_period",
+      "title": "Keep-Alive Period",
+      "category": "QUIC Options (optional)",
+      "summary": "Seconds. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "stream_receive_window",
+      "title": "Stream Receive Window",
+      "category": "QUIC Options (optional)",
+      "summary": "Bytes. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "connection_receive_window",
+      "title": "Connection Receive Window",
+      "category": "QUIC Options (optional)",
+      "summary": "Bytes. Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "quic_max_concurrent_streams",
+      "title": "Max Concurrent Streams",
+      "category": "QUIC Options (optional)",
+      "summary": "Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "quic_initial_packet_size",
+      "title": "Initial Packet Size",
+      "category": "QUIC Options (optional)",
+      "summary": "Leave blank/0 for sing-box's default."
+    },
+    {
+      "path": "disable_mtu_discovery",
+      "title": "Disable Path MTU Discovery",
+      "category": "QUIC Options (optional)",
+      "summary": ""
+    }
+  ],
+  "ssh": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "user",
+      "title": "Username",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "private_key",
+      "title": "Private Key",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "private_key_passphrase",
+      "title": "Private Key Passphrase",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "host_key",
+      "title": "Public Key",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "client_options.ciphers",
+      "title": "Cipher",
+      "category": "Algorithm Overrides",
+      "summary": "Optional, comma or newline separated. Leave blank for sing-box defaults."
+    },
+    {
+      "path": "client_options.macs",
+      "title": "MAC",
+      "category": "Algorithm Overrides",
+      "summary": "Optional, comma or newline separated. Leave blank for sing-box defaults."
+    },
+    {
+      "path": "client_options.key_exchanges",
+      "title": "Key Exchange Algorithm",
+      "category": "Algorithm Overrides",
+      "summary": "Optional, comma or newline separated. Leave blank for sing-box defaults."
+    }
+  ],
+  "snell": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "version",
+      "title": "Version",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "psk",
+      "title": "PSK",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "user_key",
+      "title": "User Key",
+      "category": "Server Settings",
+      "summary": "Optional, for multi-user PSK setups"
+    },
+    {
+      "path": "reuse",
+      "title": "Reuse connection",
+      "category": "TLS Security Settings",
+      "summary": "Multiplex requests over one TCP connection"
+    },
+    {
+      "path": "obfs.type",
+      "title": "Obfs Mode",
+      "category": "TLS Security Settings",
+      "summary": "version 4 only"
+    },
+    {
+      "path": "obfs.host",
+      "title": "Obfs Host",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "version_6",
+      "title": "V6 Mode",
+      "category": "TLS Security Settings",
+      "summary": "version 6 only"
+    }
+  ],
+  "shadowtls": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "version",
+      "title": "Protocol Version",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.alpn",
+      "title": "Application-Layer Protocol Negotiation",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "TLS Security Settings",
+      "summary": "Disable certificate checking. When enabled, this configuration\n        is as secure as plaintext"
+    },
+    {
+      "path": "tls.utls.fingerprint",
+      "title": "uTLS fingerprint",
+      "category": "TLS Security Settings",
+      "summary": ""
+    }
+  ],
+  "wireguard": [
+    {
+      "path": "peers.0.address",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "peers.0.port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "address",
+      "title": "Local Address",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "private_key",
+      "title": "Private Key",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "peers.0.public_key",
+      "title": "Peer Public Key",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "peers.0.pre_shared_key",
+      "title": "Peer Pre-Shared Key",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "mtu",
+      "title": "MTU",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "peers.0.reserved",
+      "title": "Reserved",
+      "category": "Server Settings",
+      "summary": ""
+    }
+  ],
+  "openvpn-client": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "mode",
+      "title": "Mode",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "network",
+      "title": "Network",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "username",
+      "title": "Username",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "TLS Server Name",
+      "category": "TLS mode",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "CA Certificate (PEM)",
+      "category": "TLS mode",
+      "summary": ""
+    },
+    {
+      "path": "tls.client_certificate",
+      "title": "Client Certificate (PEM)",
+      "category": "TLS mode",
+      "summary": ""
+    },
+    {
+      "path": "tls.client_key",
+      "title": "Client Key (PEM)",
+      "category": "TLS mode",
+      "summary": ""
+    },
+    {
+      "path": "secret",
+      "title": "Static Key file content",
+      "category": "Static key mode",
+      "summary": ""
+    },
+    {
+      "path": "key_direction",
+      "title": "Key Direction",
+      "category": "Static key mode",
+      "summary": ""
+    },
+    {
+      "path": "tls.control_wrap.type",
+      "title": "Type",
+      "category": "Control channel wrapper (optional)",
+      "summary": ""
+    },
+    {
+      "path": "tls.control_wrap.key",
+      "title": "Wrapper Key",
+      "category": "Control channel wrapper (optional)",
+      "summary": ""
+    },
+    {
+      "path": "data_ciphers",
+      "title": "Cipher",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "auth",
+      "title": "Auth",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "compression",
+      "title": "Compression",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "mssfix",
+      "title": "MSS Fix",
+      "category": "TLS Security Settings",
+      "summary": ""
+    }
+  ],
+  "openconnect": [
+    {
+      "path": "$ocServer",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "$ocPort",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": "Leave blank/0 to omit and let the server default apply"
+    },
+    {
+      "path": "flavor",
+      "title": "Flavor",
+      "category": "Server Settings",
+      "summary": "Cisco AnyConnect / GlobalProtect / Fortinet / F5 / Pulse / Juniper"
+    },
+    {
+      "path": "username",
+      "title": "Username",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "auth_group",
+      "title": "Auth Group",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "cookie",
+      "title": "Session Cookie",
+      "category": "Server Settings",
+      "summary": "Use instead of username/password if you already have one"
+    },
+    {
+      "path": "user_agent",
+      "title": "User Agent",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "TLS Server Name",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate_authority",
+      "title": "CA Certificate (PEM)",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.client_certificate",
+      "title": "Client Certificate (PEM)",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.client_key",
+      "title": "Client Key (PEM)",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.client_key_password",
+      "title": "Client Key Password",
+      "category": "TLS Security Settings",
+      "summary": ""
+    },
+    {
+      "path": "no_udp",
+      "title": "Disable UDP (DTLS)",
+      "category": "Connection Settings",
+      "summary": "Force TCP-only tunneling"
+    },
+    {
+      "path": "mtu",
+      "title": "MTU",
+      "category": "Connection Settings",
+      "summary": ""
+    }
+  ],
+  "mieru": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "protocol",
+      "title": "Protocol",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "username",
+      "title": "Username",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "mtu",
+      "title": "MTU",
+      "category": "Server Settings",
+      "summary": ""
+    }
+  ],
+  "trojan-go": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.insecure",
+      "title": "Allow Insecure",
+      "category": "Server Settings",
+      "summary": "Disable certificate checking. When enabled, this configuration\n        is as secure as plaintext"
+    },
+    {
+      "path": "transport.type",
+      "title": "Network",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "shadowsocks.enabled",
+      "title": "Encryption",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.host",
+      "title": "WebSocket Host",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "transport.path",
+      "title": "WebSocket Path",
+      "category": "WebSocket Settings",
+      "summary": ""
+    },
+    {
+      "path": "shadowsocks.method",
+      "title": "Encrypt Method",
+      "category": "Shadowsocks Settings",
+      "summary": ""
+    },
+    {
+      "path": "shadowsocks.password",
+      "title": "Password",
+      "category": "Shadowsocks Settings",
+      "summary": ""
+    }
+  ],
+  "naive": [
+    {
+      "path": "server",
+      "title": "Server",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "server_port",
+      "title": "Remote Port",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "username",
+      "title": "Username (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "password",
+      "title": "Password (Optional)",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "$naiveProtocol",
+      "title": "Protocol",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "extra_headers",
+      "title": "Extra Headers",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.server_name",
+      "title": "Server Name Indication",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "tls.certificate",
+      "title": "Certificates",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "insecure_concurrency",
+      "title": "Insecure Concurrency",
+      "category": "Server Settings",
+      "summary": ""
+    },
+    {
+      "path": "udp_over_tcp.enabled",
+      "title": "UDP over TCP",
+      "category": "sing-box server",
+      "summary": ""
+    }
+  ]
+}

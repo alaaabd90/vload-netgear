@@ -1,0 +1,494 @@
+diff --git a/multistream_recovery_test.go b/multistream_recovery_test.go
+new file mode 100644
+index 0000000..ae63249
+--- /dev/null
++++ b/multistream_recovery_test.go
+@@ -0,0 +1,75 @@
++package yamux
++
++import (
++	"io"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++// Investigation fixture: two continuously busy streams share one session RTT.
++func TestInvestigationBusySessionPathChange(t *testing.T) {
++	measure := func(stale bool) int64 {
++		c, s := adaptiveTestSessions(t, true, 60*time.Millisecond)
++		defer c.Close()
++		defer s.Close()
++		if _, e := c.Ping(); e != nil {
++			t.Fatal(e)
++		}
++		var streams []*Stream
++		for i := 0; i < 2; i++ {
++			x, e := c.OpenStream()
++			if e != nil {
++				t.Fatal(e)
++			}
++			x.Write([]byte{1})
++			y, e := s.AcceptStream()
++			if e != nil {
++				t.Fatal(e)
++			}
++			io.ReadFull(y, make([]byte, 1))
++			streams = append(streams, x)
++			go func() {
++				b := make([]byte, 64*1024)
++				for {
++					if _, e := y.Write(b); e != nil {
++						return
++					}
++				}
++			}()
++		}
++		if stale {
++			c.observePathRTT(60*time.Millisecond, true, true)
++		}
++		c.config.KeepAliveInterval = 200 * time.Millisecond
++		go c.keepalive()
++		start := time.Now()
++		var total atomic.Int64
++		var wg sync.WaitGroup
++		for _, x := range streams {
++			wg.Add(1)
++			go func(x *Stream) {
++				defer wg.Done()
++				x.SetReadDeadline(start.Add(10 * time.Second))
++				b := make([]byte, 64*1024)
++				for {
++					n, e := x.Read(b)
++					if time.Since(start) > 7*time.Second {
++						total.Add(int64(n))
++					}
++					if e != nil {
++						return
++					}
++				}
++			}(x)
++		}
++		wg.Wait()
++		t.Logf("stale=%v streams=2 baseline=%v steadyMbps=%.2f", stale, time.Duration(c.minRTT.Load()), float64(total.Load())*8/3e6)
++		return total.Load()
++	}
++	fresh, stale := measure(false), measure(true)
++	if stale*2 < fresh {
++		t.Fatalf("busy session recovery failed: stale=%d fresh=%d", stale, fresh)
++	}
++}
+diff --git a/session.go b/session.go
+index 394fce8..e068831 100644
+--- a/session.go
++++ b/session.go
+@@ -19,6 +19,8 @@ import (
+ // Session is used to wrap a reliable ordered connection and to
+ // multiplex it into multiple streams.
+ type Session struct {
++	rttProbe      atomic.Pointer[rttProbeBarrier]
++	busyRTT       atomic.Uint32
+ 	receivedBytes atomic.Uint64
+ 	sentDataBytes atomic.Uint64
+ 	// minRTT is the minimum of recent ping samples, not the lifetime minimum.
+@@ -354,6 +356,10 @@ func (s *Session) goAway(reason uint32) header {
+ 
+ // Ping is used to measure the RTT response time
+ func (s *Session) Ping() (time.Duration, error) {
++	return s.ping(false, s.config.ConnectionWriteTimeout)
++}
++
++func (s *Session) ping(probing bool, timeout time.Duration) (time.Duration, error) {
+ 	// Get a channel for the ping
+ 	ch := make(chan struct{})
+ 
+@@ -373,17 +379,28 @@ func (s *Session) Ping() (time.Duration, error) {
+ 	hdr.encode(typePing, flagSYN, 0, id)
+ 	idle := s.NumStreams() == 0
+ 	receivedBefore, sentBefore := s.receivedBytes.Load(), s.sentDataBytes.Load()
+-	if err := s.waitForSend(hdr, nil); err != nil {
++	deadline := start.Add(timeout)
++	var sendErr error
++	if probing {
++		sendErr = s.waitForSendErrTimeout(hdr, nil, make(chan error, 1), time.Until(deadline))
++	} else {
++		sendErr = s.waitForSend(hdr, nil)
++	}
++	if err := sendErr; err != nil {
+ 		s.pingLock.Lock()
+ 		delete(s.pings, id)
+ 		s.pingLock.Unlock()
+ 		return 0, err
+ 	}
+ 
++	if probing {
++		timeout = time.Until(deadline)
++	}
++
+ 	// Wait for a response
+ 	select {
+ 	case <-ch:
+-	case <-time.After(s.config.ConnectionWriteTimeout):
++	case <-time.After(timeout):
+ 		s.pingLock.Lock()
+ 		delete(s.pings, id) // Ignore it if a response comes later.
+ 		s.pingLock.Unlock()
+@@ -400,7 +417,10 @@ func (s *Session) Ping() (time.Duration, error) {
+ 	// a fast stream to the initial window per round trip.
+ 	const quietProbeBytes = uint64(initialStreamWindow) + 64*1024
+ 	quiet := s.receivedBytes.Load()-receivedBefore <= quietProbeBytes && s.sentDataBytes.Load()-sentBefore <= quietProbeBytes
+-	s.observePathRTT(rtt, idle && s.NumStreams() == 0, quiet)
++	if !probing {
++		s.observePathRTT(rtt, idle && s.NumStreams() == 0, quiet)
++		s.maybeProbeRTT(rtt, quiet)
++	}
+ 	return rtt, nil
+ }
+ 
+@@ -478,9 +498,13 @@ func (s *Session) waitForSend(hdr header, body []byte) error {
+ // potential shutdown. Since there's the expectation that sends can happen
+ // in a timely manner, we enforce the connection write timeout here.
+ func (s *Session) waitForSendErr(hdr header, body []byte, errCh chan error) error {
++	return s.waitForSendErrTimeout(hdr, body, errCh, s.config.ConnectionWriteTimeout)
++}
++
++func (s *Session) waitForSendErrTimeout(hdr header, body []byte, errCh chan error, timeout time.Duration) error {
+ 	t := timerPool.Get()
+ 	timer := t.(*time.Timer)
+-	timer.Reset(s.config.ConnectionWriteTimeout)
++	timer.Reset(timeout)
+ 	defer func() {
+ 		timer.Stop()
+ 		select {
+@@ -846,3 +870,65 @@ func (s *Session) establishStream(id uint32) {
+ 	}
+ 	s.streamLock.Unlock()
+ }
++
++// A passive pong cannot distinguish a slower path from our own bulk queue.
++// After repeated rejected samples, briefly stop granting receive credit and
++// starting data writes. Existing frames drain; control frames remain live.
++// Only a subsequent quiet round trip may replace the stale baseline.
++type rttProbeBarrier struct{ done chan struct{} }
++
++func (s *Session) maybeProbeRTT(rtt time.Duration, quiet bool) {
++	if !s.config.AdaptiveReceiveWindow || s.rttProbe.Load() != nil {
++		return
++	}
++	baseline := time.Duration(s.minRTT.Load())
++	if quiet || baseline <= 0 || rtt < baseline+baseline/2 {
++		s.busyRTT.Store(0)
++		return
++	}
++	if s.busyRTT.Add(1) < 3 {
++		return
++	}
++	s.busyRTT.Store(0)
++	barrier := &rttProbeBarrier{done: make(chan struct{})}
++	if !s.rttProbe.CompareAndSwap(nil, barrier) {
++		return
++	}
++	go s.drainRTTProbe(barrier)
++}
++func (s *Session) drainRTTProbe(barrier *rttProbeBarrier) {
++	defer func() {
++		s.rttProbe.Store(nil)
++		close(barrier.done)
++		s.streamLock.Lock()
++		streams := make([]*Stream, 0, len(s.streams))
++		for _, stream := range s.streams {
++			streams = append(streams, stream)
++		}
++		s.streamLock.Unlock()
++		for _, stream := range streams {
++			if err := stream.sendWindowUpdateMode(true); err != nil {
++				return
++			}
++		}
++	}()
++	deadline := time.Now().Add(2 * time.Second)
++	for i := 0; i < 4; i++ {
++		remaining := time.Until(deadline)
++		if remaining <= 0 {
++			return
++		}
++		if remaining > s.config.ConnectionWriteTimeout {
++			remaining = s.config.ConnectionWriteTimeout
++		}
++		received, sent := s.receivedBytes.Load(), s.sentDataBytes.Load()
++		rtt, err := s.ping(true, remaining)
++		if err != nil {
++			return
++		}
++		if s.receivedBytes.Load()-received <= 64*1024 && s.sentDataBytes.Load()-sent <= 64*1024 {
++			s.observePathRTT(rtt, true, true)
++			return
++		}
++	}
++}
+diff --git a/stream.go b/stream.go
+index cd78058..671905d 100644
+--- a/stream.go
++++ b/stream.go
+@@ -224,6 +224,33 @@ START:
+ 	}
+ 	s.stateLock.Unlock()
+ 
++	if barrier := s.session.rttProbe.Load(); barrier != nil {
++		var timeout <-chan time.Time
++		var timer *time.Timer
++		if deadline := s.writeDeadline.Load().(time.Time); !deadline.IsZero() {
++			timer = time.NewTimer(time.Until(deadline))
++			timeout = timer.C
++		}
++		select {
++		case <-barrier.done:
++		case <-s.session.shutdownCh:
++			if timer != nil {
++				timer.Stop()
++			}
++			return 0, ErrSessionShutdown
++		case <-timeout:
++			return 0, ErrTimeout
++		case <-s.sendNotifyCh:
++			if timer != nil {
++				timer.Stop()
++			}
++			goto START
++		}
++		if timer != nil {
++			timer.Stop()
++		}
++	}
++
+ 	// If there is no data available, block
+ 	window := atomic.LoadUint32(&s.sendWindow)
+ 	if window == 0 {
+@@ -300,6 +327,9 @@ func (s *Stream) sendWindowUpdate() error {
+ }
+ 
+ func (s *Stream) sendWindowUpdateMode(queued bool) error {
++	if s.session.rttProbe.Load() != nil {
++		return nil
++	}
+ 	if !queued {
+ 		s.controlHdrLock.Lock()
+ 		defer s.controlHdrLock.Unlock()
+diff --git a/stream_probe_test.go b/stream_probe_test.go
+new file mode 100644
+index 0000000..d45a6ec
+--- /dev/null
++++ b/stream_probe_test.go
+@@ -0,0 +1,211 @@
++package yamux
++
++import (
++	"io"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestAdaptiveMultistreamBacklog(t *testing.T) {
++	a, b := testConnTCP(t)
++	cc, sc := testConfNoKeepAlive(), testConfNoKeepAlive()
++	cc.AdaptiveReceiveWindow = true
++	cc.MaxStreamWindowSize = 8 * 1024 * 1024
++	cc.EnableKeepAlive = true
++	cc.KeepAliveInterval = 200 * time.Millisecond
++	cc.ConnectionWriteTimeout = 5 * time.Second
++	c, s := testClientServerConfig(t, newDelayConn(a, 20*time.Millisecond), &pacedReviewConn{delayConn: newDelayConn(b, 20*time.Millisecond), bytesPerSecond: 3e6}, cc, sc)
++	defer c.Close()
++	defer s.Close()
++	if _, e := c.Ping(); e != nil {
++		t.Fatal(e)
++	}
++	var sent, read atomic.Int64
++	var wg sync.WaitGroup
++	deadline := time.Now().Add(12 * time.Second)
++	for i := 0; i < 4; i++ {
++		x, e := c.OpenStream()
++		if e != nil {
++			t.Fatal(e)
++		}
++		if _, e = x.Write([]byte{1}); e != nil {
++			t.Fatal(e)
++		}
++		y, e := s.AcceptStream()
++		if e != nil {
++			t.Fatal(e)
++		}
++		if _, e = io.ReadFull(y, make([]byte, 1)); e != nil {
++			t.Fatal(e)
++		}
++		wg.Add(2)
++		go func() {
++			defer wg.Done()
++			buf := make([]byte, 64*1024)
++			for {
++				n, e := y.Write(buf)
++				sent.Add(int64(n))
++				if e != nil {
++					return
++				}
++			}
++		}()
++		go func() {
++			defer wg.Done()
++			x.SetReadDeadline(deadline)
++			buf := make([]byte, 64*1024)
++			for {
++				n, e := x.Read(buf)
++				read.Add(int64(n))
++				if e != nil {
++					return
++				}
++			}
++		}()
++	}
++	var worst int64
++	for time.Now().Before(deadline) {
++		time.Sleep(20 * time.Millisecond)
++		if time.Until(deadline) < 5*time.Second {
++			if q := sent.Load() - read.Load(); q > worst {
++				worst = q
++			}
++		}
++	}
++	c.Close()
++	s.Close()
++	wg.Wait()
++	t.Logf("four streams backlog=%d baseline=%v", worst, time.Duration(c.minRTT.Load()))
++	if worst > 3*1024*1024 {
++		t.Fatalf("multiple streams inflated queue: %d", worst)
++	}
++}
++
++func TestAdaptiveProbeWriteDeadlineAndClose(t *testing.T) {
++	for _, mode := range []string{"deadline", "close", "shutdown"} {
++		t.Run(mode, func(t *testing.T) {
++			c, s := adaptiveTestSessions(t, true, time.Millisecond)
++			defer c.Close()
++			defer s.Close()
++			x, e := c.OpenStream()
++			if e != nil {
++				t.Fatal(e)
++			}
++			barrier := &rttProbeBarrier{done: make(chan struct{})}
++			c.rttProbe.Store(barrier)
++			defer func() { c.rttProbe.Store(nil); close(barrier.done) }()
++			done := make(chan error, 1)
++			if mode == "deadline" {
++				x.SetWriteDeadline(time.Now().Add(40 * time.Millisecond))
++			}
++			go func() { _, e := x.Write([]byte{1}); done <- e }()
++			if mode == "close" {
++				x.Close()
++			}
++			if mode == "shutdown" {
++				c.Close()
++			}
++			select {
++			case e := <-done:
++				if e == nil {
++					t.Fatal("blocked write unexpectedly succeeded")
++				}
++			case <-time.After(time.Second):
++				t.Fatal("probe blocked deadline/close")
++			}
++		})
++	}
++}
++
++type changingPathConn struct {
++	*delayConn
++	pathDelay atomic.Int64
++}
++
++func (c *changingPathConn) Write(p []byte) (int, error) {
++	select {
++	case c.queue <- delayedChunk{due: time.Now().Add(time.Duration(c.pathDelay.Load())), data: append([]byte(nil), p...)}:
++		return len(p), nil
++	case <-c.done:
++		return 0, io.ErrClosedPipe
++	}
++}
++func TestAdaptiveLivePathChangeProductionKeepalive(t *testing.T) {
++	a, b := testConnTCP(t)
++	ac := &changingPathConn{delayConn: newDelayConn(a, 0)}
++	bc := &changingPathConn{delayConn: newDelayConn(b, 0)}
++	ac.pathDelay.Store(int64(10 * time.Millisecond))
++	bc.pathDelay.Store(int64(10 * time.Millisecond))
++	cc, sc := testConfNoKeepAlive(), testConfNoKeepAlive()
++	cc.AdaptiveReceiveWindow = true
++	cc.MaxStreamWindowSize = 8 * 1024 * 1024
++	cc.EnableKeepAlive = true
++	cc.KeepAliveInterval = 12 * time.Second
++	c, s := testClientServerConfig(t, ac, bc, cc, sc)
++	defer c.Close()
++	defer s.Close()
++	if _, e := c.Ping(); e != nil {
++		t.Fatal(e)
++	}
++	var wg sync.WaitGroup
++	for i := 0; i < 4; i++ {
++		x, e := c.OpenStream()
++		if e != nil {
++			t.Fatal(e)
++		}
++		x.Write([]byte{1})
++		y, e := s.AcceptStream()
++		if e != nil {
++			t.Fatal(e)
++		}
++		io.ReadFull(y, make([]byte, 1))
++		wg.Add(2)
++		go func() {
++			defer wg.Done()
++			buf := make([]byte, 64*1024)
++			for {
++				if _, e := y.Write(buf); e != nil {
++					return
++				}
++			}
++		}()
++		go func() { defer wg.Done(); io.Copy(io.Discard, x) }()
++	}
++	// Change the transport itself, without injecting an RTT estimate or replacing
++	// the session. Exercise the actual production keepalive interval.
++	ac.pathDelay.Store(int64(60 * time.Millisecond))
++	bc.pathDelay.Store(int64(60 * time.Millisecond))
++	deadline := time.Now().Add(49 * time.Second)
++	for time.Now().Before(deadline) && time.Duration(c.minRTT.Load()) < 100*time.Millisecond {
++		time.Sleep(100 * time.Millisecond)
++	}
++	baseline := time.Duration(c.minRTT.Load())
++	c.Close()
++	s.Close()
++	wg.Wait()
++	if baseline < 100*time.Millisecond || baseline > 250*time.Millisecond {
++		t.Fatalf("live path did not recover: %v", baseline)
++	}
++	t.Logf("live path recovered to %v with 12s keepalive", baseline)
++}
++
++func TestAdaptiveProbeBoundsBlockedWriter(t *testing.T) {
++	s := reviewSession()
++	s.pings = make(map[uint32]chan struct{})
++	s.config.ConnectionWriteTimeout = 10 * time.Second
++	s.sendCh = make(chan *sendReady) // No writer can accept the ping.
++	barrier := &rttProbeBarrier{done: make(chan struct{})}
++	s.rttProbe.Store(barrier)
++	go s.drainRTTProbe(barrier)
++	select {
++	case <-barrier.done:
++		if s.rttProbe.Load() != nil {
++			t.Fatal("probe barrier not released")
++		}
++	case <-time.After(3 * time.Second):
++		close(s.shutdownCh)
++		t.Fatal("blocked writer exceeded the probe budget")
++	}
++}

@@ -1,0 +1,687 @@
+{
+  "reality": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "vless",
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "uuid": "",
+        "packet_encoding": "xudp",
+        "tcp_fast_open": false,
+        "multiplex": {
+          "enabled": false,
+          "protocol": "h2mux",
+          "max_connections": 1,
+          "min_streams": 4,
+          "padding": false
+        },
+        "tls": {
+          "enabled": true,
+          "insecure": false,
+          "utls": {
+            "enabled": true,
+            "fingerprint": "chrome"
+          },
+          "reality": {
+            "enabled": true,
+            "public_key": "",
+            "short_id": ""
+          }
+        }
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    }
+  },
+  "ws-sni": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "vless",
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "uuid": "",
+        "packet_encoding": "xudp",
+        "multiplex": {
+          "enabled": false,
+          "protocol": "h2mux",
+          "max_connections": 1,
+          "min_streams": 4,
+          "padding": false
+        },
+        "tcp_fast_open": false,
+        "tls": {
+          "enabled": true,
+          "insecure": false
+        },
+        "transport": {
+          "type": "ws",
+          "path": "",
+          "max_early_data": 0,
+          "early_data_header_name": ""
+        }
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    }
+  },
+  "vless": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "vless",
+        "uuid": "",
+        "packet_encoding": "xudp",
+        "tcp_fast_open": false,
+        "multiplex": {
+          "enabled": false,
+          "protocol": "h2mux",
+          "max_connections": 1,
+          "min_streams": 4,
+          "padding": false
+        }
+      }
+    ]
+  },
+  "vmess": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "vmess",
+        "uuid": "",
+        "security": "auto",
+        "packet_encoding": "xudp",
+        "tcp_fast_open": false,
+        "multiplex": {
+          "enabled": false,
+          "protocol": "h2mux",
+          "max_connections": 1,
+          "min_streams": 4,
+          "padding": false
+        },
+        "alter_id": 0
+      }
+    ]
+  },
+  "trojan": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "trojan",
+        "password": "",
+        "tls": {
+          "enabled": true,
+          "insecure": false
+        },
+        "tcp_fast_open": false,
+        "multiplex": {
+          "enabled": false,
+          "protocol": "h2mux",
+          "max_connections": 1,
+          "min_streams": 4,
+          "padding": false
+        }
+      }
+    ]
+  },
+  "shadowsocks": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "shadowsocks",
+        "method": "aes-256-gcm",
+        "password": ""
+      }
+    ]
+  },
+  "anytls": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "anytls",
+        "password": "",
+        "tls": {
+          "enabled": true,
+          "insecure": false
+        }
+      }
+    ]
+  },
+  "hysteria": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 443,
+        "type": "hysteria",
+        "auth_str": "",
+        "up_mbps": 10,
+        "down_mbps": 50,
+        "tls": {
+          "enabled": true,
+          "insecure": false
+        }
+      }
+    ]
+  },
+  "hysteria2": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 443,
+        "type": "hysteria2",
+        "password": "",
+        "tls": {
+          "enabled": true,
+          "insecure": false
+        }
+      }
+    ]
+  },
+  "tuic": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "tuic",
+        "uuid": "",
+        "password": "",
+        "congestion_control": "cubic",
+        "tls": {
+          "enabled": true,
+          "insecure": false
+        }
+      }
+    ]
+  },
+  "ssh": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 22,
+        "type": "ssh",
+        "user": "root",
+        "password": ""
+      }
+    ]
+  },
+  "socks": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "socks",
+        "version": "5",
+        "username": "",
+        "password": ""
+      }
+    ]
+  },
+  "http": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "http",
+        "username": "",
+        "password": ""
+      }
+    ]
+  },
+  "snell": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "snell",
+        "version": 4,
+        "psk": ""
+      }
+    ]
+  },
+  "shadowtls": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "type": "shadowsocks",
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "method": "aes-256-gcm",
+        "password": "",
+        "detour": "shadowtls"
+      },
+      {
+        "tag": "shadowtls",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "type": "shadowtls",
+        "version": 3,
+        "password": "",
+        "tls": {
+          "enabled": true,
+          "insecure": false
+        }
+      }
+    ]
+  },
+  "wireguard": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "direct",
+        "tag": "direct"
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "endpoints": [
+      {
+        "type": "wireguard",
+        "tag": "proxy",
+        "mtu": 1420,
+        "address": [],
+        "private_key": "",
+        "peers": []
+      }
+    ]
+  },
+  "openvpn-client": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "direct",
+        "tag": "direct"
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "endpoints": [
+      {
+        "type": "openvpn-client",
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "mode": "tls",
+        "network": "udp",
+        "username": "",
+        "password": "",
+        "tls": {}
+      }
+    ]
+  },
+  "openconnect": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "direct",
+        "tag": "direct"
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "endpoints": [
+      {
+        "type": "openconnect",
+        "tag": "proxy",
+        "server": "https://127.0.0.1:1080",
+        "flavor": "anyconnect",
+        "username": "",
+        "password": "",
+        "no_udp": false,
+        "tls": {
+          "insecure": false
+        }
+      }
+    ]
+  },
+  "mieru": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "type": "mieru",
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "username": "",
+        "password": "",
+        "protocol": "TCP",
+        "mtu": 1400
+      }
+    ]
+  },
+  "trojan-go": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "type": "trojan-go",
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "password": "",
+        "tls": {
+          "server_name": "",
+          "insecure": false
+        },
+        "transport": {
+          "type": "original"
+        }
+      }
+    ]
+  },
+  "naive": {
+    "log": {
+      "level": "debug"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "local-proxy",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "route": {
+      "final": "proxy"
+    },
+    "outbounds": [
+      {
+        "type": "naive",
+        "tag": "proxy",
+        "server": "127.0.0.1",
+        "server_port": 443,
+        "username": "",
+        "password": "",
+        "tls": {
+          "enabled": true
+        },
+        "insecure_concurrency": 0,
+        "quic": false,
+        "udp_over_tcp": {
+          "enabled": false
+        }
+      }
+    ]
+  }
+}
