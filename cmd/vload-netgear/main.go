@@ -53,6 +53,7 @@ func main() {
 	addr := flag.String("listen", "127.0.0.1:8787", "specific loopback or private LAN management address")
 	dir := flag.String("data", "data", "private local data directory")
 	core := flag.String("core", "", "absolute path to the pinned core")
+	autoTLS := flag.Bool("device-tls", false, "generate and persist a per-router HTTPS certificate")
 	cert := flag.String("tls-cert", "", "TLS certificate file; required for LAN access")
 	key := flag.String("tls-key", "", "TLS private key file; required for LAN access")
 	_ = flag.String("bootstrap-token", "", "obsolete compatibility flag; ignored")
@@ -61,11 +62,17 @@ func main() {
 	flag.Parse()
 	host, _, err := net.SplitHostPort(*addr)
 	ip := net.ParseIP(host)
-	if err != nil || ip == nil || (!ip.IsLoopback() && !ip.IsPrivate()) || (!ip.IsLoopback() && (*cert == "" || *key == "")) || ((*cert == "") != (*key == "")) {
+	if err != nil || ip == nil || (!ip.IsLoopback() && !ip.IsPrivate()) || (*autoTLS && *cert != "") || (!*autoTLS && !ip.IsLoopback() && (*cert == "" || *key == "")) || ((*cert == "") != (*key == "")) {
 		log.Fatal("use a specific loopback IP or a private LAN IP with a TLS certificate and key")
 	}
 	if err = os.MkdirAll(*dir, 0700); err != nil {
 		log.Fatal("cannot create data directory")
+	}
+	if *autoTLS {
+		*cert, *key, err = deviceTLS(*dir, ip)
+		if err != nil {
+			log.Fatal("cannot initialize management TLS")
+		}
 	}
 	if *core != "" && !filepath.IsAbs(*core) {
 		log.Fatal("core path must be absolute")
