@@ -1,13 +1,13 @@
 {
-  "desktop_baseline": "1f0e8d54598d5184a584bc543ce112c402c05347",
+  "desktop_baseline": "abba36d5f17cd395c83593b517e3f423e69262b4",
   "android_sni_reference": "d599de4027c7a02d16b001c368f1f8766b764909",
   "modules": {
     "sing-box": {
-      "commit": "f6cb87ed1f44ea25a1af189acd40a55833ead310",
+      "commit": "5b7d940e4eb28ef801aaaf401ce757a08c02b505",
       "url": "https://github.com/alaaabd90/sing-box-vload.git",
       "patches": [
         {
-          "file": "sing-box-windows-1.14.9.patch",
+          "file": "sing-box-windows-1.14.10.patch",
           "sha256": "dfa954ecc8204899fd0ff91c7992edec10d7cd8f0b27fdab2aff1ea5c48a5a98"
         }
       ]
@@ -71,7 +71,7 @@
       ]
     },
     "sing-runtime": {
-      "commit": "46da6330808e12e899f799b22ad5011112f02650",
+      "commit": "7151e5119da691e588cb169dac6ecf4a45c4fc5f",
       "url": "https://github.com/sagernet/sing.git",
       "patches": []
     }

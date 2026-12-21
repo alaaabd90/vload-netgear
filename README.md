@@ -1,6 +1,6 @@
 # vload-netgear 0.3.33
 
-Private router source release using sing-box 1.14.9-vload. The About screen shows the application and engine versions. The dashboard keeps file imports and activation support. Phone-only controls and Quick Tiles have been removed.
+Router development branch using sing-box 1.14.10-vload. The About screen shows the application and engine versions. The dashboard keeps file imports and activation support. Phone-only controls and Quick Tiles have been removed.
 
 ## Netgear MR6110-1S4MES
 
