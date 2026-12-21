@@ -1,4 +1,4 @@
-# vload-netgear 0.3.33
+# vload-netgear 0.3.34
 
 Router development branch using sing-box 1.14.10-vload. The About screen shows the application and engine versions. The dashboard keeps file imports and activation support. Phone-only controls and Quick Tiles have been removed.
 
@@ -35,4 +35,4 @@ Keep router state, customer profiles, account credentials and generated images o
 
 For every Netgear firmware release, attach the reviewed generic MR6110-1S4MES .secc.spk to its matching private GitHub release and verify the downloaded SHA-256. Build from the clean stock tree with --device-tls. Exclude all saved profiles, examples, runtime state, credentials and management keys. Never publish personalized builds. Verify the extracted tree, headers, boot units, ARM startup, HTTPS and UI before recording reviewed_generic_sha256 in integration-audit.json. Use scripts/publish-spk.py with the reviewed build directory and numeric version. Do not mark the release complete until download verification succeeds.
 
-Use Python 3.11+, requests and Git Credential Manager. After review run `python scripts/publish-spk.py BUILD_DIRECTORY 0.3.33`. The generic SPK generates a self-signed HTTPS certificate per router in persistent storage. The browser certificate changes on first migration. Manual acceptance on hardware requires separate verification.
+Use Python 3.11+, requests and Git Credential Manager. After review run `python scripts/publish-spk.py BUILD_DIRECTORY 0.3.34`. The generic SPK generates a self-signed HTTPS certificate per router in persistent storage. The browser certificate changes on first migration. Manual acceptance on hardware requires separate verification.
