@@ -18,7 +18,7 @@
       "patches": [
         {
           "file": "sing-mux-windows-1.14.9.patch",
-          "sha256": "6338e4a94ee403c162ac4624caae8472e3852854444fd71b4098a3c2cb20a60e"
+          "sha256": "969ba4095eccefd78301e9cd39c129ee19d26bc6c0de9854346b77a3b01fe5db"
         }
       ]
     },

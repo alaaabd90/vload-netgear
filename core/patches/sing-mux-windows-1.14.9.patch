@@ -1,5 +1,5 @@
 diff --git a/client.go b/client.go
-index e6ea21f..497953e 100644
+index e6ea21f..14d3b22 100644
 --- a/client.go
 +++ b/client.go
 @@ -3,9 +3,12 @@ package mux
@@ -146,7 +146,7 @@ index e6ea21f..497953e 100644
  	client := &Client{
  		dialer:         options.Dialer,
  		logger:         options.Logger,
-@@ -119,221 +159,340 @@ func NewClient(options Options) (*Client, error) {
+@@ -119,221 +159,351 @@ func NewClient(options Options) (*Client, error) {
  func (c *Client) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
  	switch N.NetworkName(network) {
  	case N.NetworkTCP:
@@ -384,6 +384,17 @@ index e6ea21f..497953e 100644
  	}
 -	session.waiters++
 +	c.reserved[session]++
++	// Rotate only after an actual reservation. MinBy still chooses the
++	// least loaded usable tunnel, but equal loads no longer pin successive
++	// downloads to the oldest TCP connection. The caller holds access.
++	if !c.brutal.Enabled && c.connections.Len() > 1 {
++		for e := c.connections.Front(); e != nil; e = e.Next() {
++			if e.Value == session {
++				c.connections.MoveToBack(e)
++				break
++			}
++		}
++	}
 +}
 +func (c *Client) reserveAvailable(fallback abstractSession) abstractSession {
 +	c.access.Lock()
@@ -621,7 +632,7 @@ index e6ea21f..497953e 100644
  	conn, err := c.dialer.DialContext(ctx, N.NetworkTCP, Destination)
  	if err != nil {
  		return nil, err
-@@ -378,10 +537,8 @@ func (c *Client) dialSession(ctx context.Context) (abstractSession, error) {
+@@ -378,10 +548,8 @@ func (c *Client) dialSession(ctx context.Context) (abstractSession, error) {
  		return nil, err
  	}
  	if c.brutal.Enabled {
@@ -634,7 +645,7 @@ index e6ea21f..497953e 100644
  		if !stopClose() {
  			err = ctx.Err()
  		}
-@@ -394,7 +551,7 @@ func (c *Client) dialSession(ctx context.Context) (abstractSession, error) {
+@@ -394,7 +562,7 @@ func (c *Client) dialSession(ctx context.Context) (abstractSession, error) {
  	return session, nil
  }
  
@@ -643,7 +654,7 @@ index e6ea21f..497953e 100644
  	stream, err := session.Open()
  	if err != nil {
  		return err
-@@ -421,42 +578,74 @@ func (c *Client) brutalExchange(sessionConn net.Conn, session abstractSession) e
+@@ -421,42 +589,74 @@ func (c *Client) brutalExchange(sessionConn net.Conn, session abstractSession) e
  }
  
  func (c *Client) Reset() {
@@ -2408,3 +2419,149 @@ index 301cc7d..86a9fac 100644
  	cancel()
  	select {
  	case err := <-done:
+diff --git a/client_rotation_real_test.go b/client_rotation_real_test.go
+new file mode 100644
+index 0000000..336201d
+--- /dev/null
++++ b/client_rotation_real_test.go
+@@ -0,0 +1,81 @@
++package mux
++
++import (
++	"bytes"
++	"context"
++	"github.com/hashicorp/yamux"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestSequentialYamuxTransfersRotate(t *testing.T) {
++	client := &Client{protocol: ProtocolYAMux, maxConnections: 2, minStreams: 4}
++	defer client.Close()
++	cfg := yaMuxClientConfig()
++	cfg.EnableKeepAlive = false
++	const size = 128 * 1024
++	payload := bytes.Repeat([]byte("download"), size/8)
++	sessions := make([]*yamuxSession, 2)
++	for i := range sessions {
++		a, b := net.Pipe()
++		local, err := yamux.Client(a, cfg)
++		if err != nil {
++			t.Fatal(err)
++		}
++		remote, err := yamux.Server(b, cfg)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer remote.Close()
++		sessions[i] = &yamuxSession{local}
++		client.connections.PushBack(sessions[i])
++		go func(index int) {
++			for {
++				peer, err := remote.AcceptStream()
++				if err != nil {
++					return
++				}
++				peer.SetDeadline(time.Now().Add(4 * time.Second))
++				if index == 0 {
++					time.Sleep(20 * time.Millisecond)
++				}
++				_, err = peer.Write(payload)
++				peer.Close()
++				if err != nil {
++					return
++				}
++			}
++		}(i)
++	}
++	var used [2]int
++	for i := 0; i < 10; i++ {
++		stream, _, err := client.openStream(context.Background(), true)
++		if err != nil {
++			t.Fatal(err)
++		}
++		for j, s := range sessions {
++			if s.NumStreams() > 0 {
++				used[j]++
++			}
++		}
++		stream.SetDeadline(time.Now().Add(4 * time.Second))
++		data, err := io.ReadAll(io.LimitReader(stream, size+1))
++		stream.Close()
++		if err != nil || !bytes.Equal(data, payload) {
++			t.Fatalf("transfer %d: %d bytes, %v", i, len(data), err)
++		}
++		deadline := time.Now().Add(time.Second)
++		for sessions[0].NumStreams()+sessions[1].NumStreams() != 0 {
++			if time.Now().After(deadline) {
++				t.Fatal("stream did not drain")
++			}
++			time.Sleep(time.Millisecond)
++		}
++	}
++	t.Logf("slow and fast session usage: %v", used)
++	if used != [2]int{5, 5} {
++		t.Error("one idle connection dominated")
++	}
++}
+diff --git a/client_rotation_test.go b/client_rotation_test.go
+new file mode 100644
+index 0000000..045af3f
+--- /dev/null
++++ b/client_rotation_test.go
+@@ -0,0 +1,53 @@
++package mux
++
++import (
++	"context"
++	"testing"
++)
++
++type rotatingSession struct {
++	availablePoolSession
++	load int
++}
++
++func (s *rotatingSession) NumStreams() int { return s.load }
++func TestRepeatedDownloadsShareEqualTunnels(t *testing.T) {
++	for _, load := range []int{0, 1, 4} {
++		c := &Client{maxConnections: 3, minStreams: 4}
++		pool := []*rotatingSession{{load: load}, {load: load}, {load: load}}
++		for _, s := range pool {
++			c.connections.PushBack(s)
++		}
++		counts := map[abstractSession]int{}
++		for i := 0; i < 30; i++ {
++			s, err := c.offer(context.Background())
++			if err != nil {
++				t.Fatal(err)
++			}
++			counts[s]++
++		}
++		t.Logf("load %d: %d %d %d", load, counts[pool[0]], counts[pool[1]], counts[pool[2]])
++		for _, s := range pool {
++			if counts[s] != 10 {
++				t.Errorf("equal tunnel starved at load %d", load)
++				break
++			}
++		}
++	}
++}
++func TestRotationPreservesLeastBusyAndReservations(t *testing.T) {
++	c := &Client{maxConnections: 3, minStreams: 4}
++	a, b, d := &rotatingSession{load: 3}, &rotatingSession{}, &rotatingSession{}
++	for _, s := range []*rotatingSession{a, b, d} {
++		c.connections.PushBack(s)
++	}
++	for i := 0; i < 6; i++ {
++		got, err := c.offerWithGrowth(context.Background(), false)
++		if err != nil || got == a {
++			t.Fatalf("selected busy tunnel at %d: %v", i, err)
++		}
++	}
++	if c.reserved[b] != 3 || c.reserved[d] != 3 {
++		t.Fatal("uneven reservations")
++	}
++}
