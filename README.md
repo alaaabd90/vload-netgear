@@ -1,8 +1,15 @@
 # vload-netgear 0.3.34-dev.3
 
-This candidate ranks equally loaded Yamux sessions using idle latency, first payload timing and sustained download progress. It keeps the existing per-profile connection budget, padding and routing preferences. A slow radio or destination can still limit throughput.
+**MR6110-1S4MES downloads**
 
-Router development branch using sing-box 1.14.10-vload. The About screen shows the application and engine versions. The dashboard keeps file imports and activation support. Phone-only controls and Quick Tiles have been removed.
+- [0.3.34-dev.3 application components](https://github.com/alaaabd90/vload-netgear/releases/tag/v0.3.34-dev.3) include adaptive Yamux selection. This development archive was tested in ARM emulation only. **Do not flash the archive.**
+- [0.3.33 firmware](https://github.com/alaaabd90/vload-netgear/releases/tag/v0.3.33) is the latest verified generic SPK. It predates the adaptive Yamux update.
+
+Neither download is for the MR5100.
+
+This version ranks equally loaded Yamux sessions using idle latency, first payload timing and sustained download progress. It keeps the existing per-profile connection budget, padding and routing preferences. A slow radio or destination can still limit throughput.
+
+The router uses sing-box 1.14.10-vload. The About screen shows the application and engine versions. The dashboard keeps file imports and activation support. Phone-only controls and Quick Tiles have been removed.
 
 ## Netgear MR6110-1S4MES
 
