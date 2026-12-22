@@ -1,4 +1,9 @@
-"""Attach a reviewed generic MR6110 SPK to an existing private GitHub release."""
+"""Attach a reviewed generic MR6110 SPK to an existing GitHub release.
+
+Repository visibility follows the owner's current instruction; this helper
+records it and never changes it. Only reviewed generic --device-tls images
+pass the audit gates below; personalized images are never published.
+"""
 import hashlib
 import json
 from pathlib import Path
@@ -40,7 +45,7 @@ def publish(folder, version):
         r = requests.get(API + path, headers=h, timeout=30, allow_redirects=False)
         require(r.status_code == 200, "Private repo or release unavailable")
         return r.json()
-    require(read("")["private"] is True, "Private repo required")
+    visibility_before = read("")["private"]
     rel = read("/releases/tags/v" + version)
     require(rel["tag_name"] == "v" + version, "Release mismatch")
     asset = next((a for a in rel["assets"] if a["name"] == image.name), None)
@@ -60,6 +65,7 @@ def publish(folder, version):
         for block in r.iter_content(262144):
             check.update(block)
         require(check.hexdigest() == digest, "Download mismatch")
+    require(read("")["private"] == visibility_before, "Repository visibility changed during publication")
     print(image.name, digest, "verified")
 
 if __name__ == "__main__":
