@@ -1,0 +1,184 @@
+diff --git a/bulk_test.go b/bulk_test.go
+new file mode 100644
+index 0000000..36d4454
+--- /dev/null
++++ b/bulk_test.go
+@@ -0,0 +1,79 @@
++package mux
++
++import (
++	"github.com/hashicorp/yamux"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestWebBurstAfterBulk(t *testing.T) {
++	c := &Client{protocol: ProtocolYAMux, maxConnections: 4, minStreams: 4, padding: true}
++	defer c.Close()
++	cfg := yaMuxClientConfig()
++	cfg.EnableKeepAlive = false
++	var sessions []*yamuxSession
++	for i := 0; i < 4; i++ {
++		a, b := net.Pipe()
++		l, e := yamux.Client(newPaddingConn(a), cfg)
++		if e != nil {
++			t.Fatal(e)
++		}
++		r, e := yamux.Server(newPaddingConn(b), cfg)
++		if e != nil {
++			t.Fatal(e)
++		}
++		defer r.Close()
++		y := &yamuxSession{Session: l}
++		sessions = append(sessions, y)
++		c.connections.PushBack(y)
++	}
++	bulk := sessions[0]
++	c.reserveLocked(bulk)
++	now := time.Now()
++	feed := func(y *yamuxSession, at time.Time) {
++		w := newWebSample(&y.health, "test.invalid:443")
++		w.request(32)
++		w.read(at, at, 1)
++		for i := 0; i < 256; i++ {
++			w.read(at, at, 16384)
++		}
++	}
++	feed(bulk, now)
++	for i := 1; i <= 3; i++ {
++		s, g := c.availableSession()
++		if g || s != sessions[i] {
++			t.Fatal("minimum load changed")
++		}
++		c.reserveLocked(s)
++	}
++	if s, g := c.availableSession(); s == bulk || g {
++		t.Fatal("fourth request queued behind active download")
++	}
++	for _, y := range sessions[1:] {
++		feed(y, now)
++	}
++	if s, _ := c.availableSession(); s != bulk {
++		t.Fatal("all busy must keep rotation")
++	}
++	c.reserved[bulk] = 0
++	if s, _ := c.availableSession(); s != bulk {
++		t.Fatal("unequal stream counts changed")
++	}
++}
++func TestBulkWindowExpiry(t *testing.T) {
++	var h sessionHealth
++	w := newWebSample(&h, "test.invalid:443")
++	now := time.Now()
++	w.read(now, now, 1)
++	w.read(now, now, 65536)
++	later := now.Add(time.Second)
++	w.read(later, later, 65536)
++	if h.bulk(later) {
++		t.Fatal("sparse reads classified as bulk")
++	}
++	w.read(later, later, 65536)
++	if !h.bulk(later) || h.bulk(later.Add(351*time.Millisecond)) {
++		t.Fatal("invalid window")
++	}
++}
+diff --git a/client.go b/client.go
+index 9775bf8..b602f84 100644
+--- a/client.go
++++ b/client.go
+@@ -489,6 +489,7 @@ func (c *Client) availableSession() (abstractSession, bool) {
+ 		now := time.Now()
+ 		session = c.preferHealthyTie(eligible, session, now)
+ 		session = c.preferProgress(eligible, session, now)
++		session = c.preferQuietTie(eligible, session, now)
+ 	}
+ 	if session == nil {
+ 		return nil, true
+diff --git a/progress.go b/progress.go
+index 40228a0..1ff6f75 100644
+--- a/progress.go
++++ b/progress.go
+@@ -18,8 +18,9 @@ type evidence struct {
+ 	slow, repeated, diverse bool
+ }
+ type sessionHealth struct {
+-	mu    sync.Mutex
+-	stats [2]evidence // first payload and sustained progress
++	mu        sync.Mutex
++	bulkUntil time.Time
++	stats     [2]evidence // first payload and sustained progress
+ }
+ 
+ func (h *sessionHealth) note(kind int, now time.Time, origin uint64, slow bool) {
+@@ -72,6 +73,8 @@ func (c *Client) preferProgress(all []abstractSession, first abstractSession, no
+ }
+ 
+ type webSample struct {
++	windowStart                       time.Time
++	windowBytes                       int
+ 	headerBytes                       int
+ 	started                           atomic.Bool
+ 	mu                                sync.Mutex
+@@ -107,6 +110,23 @@ func (w *webSample) request(n int) {
+ func (w *webSample) read(start, end time.Time, n int) {
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
++	// Keep measuring even after the first response and progress samples.
++	// A long transfer can still occupy the ordered transport.
++	if w.header {
++		if w.windowStart.IsZero() || end.Sub(w.windowStart) > 500*time.Millisecond {
++			w.windowStart, w.windowBytes = end, 0
++		}
++		w.windowBytes += n
++		if w.windowBytes >= 128<<10 {
++			w.windowBytes = 0
++			w.h.mu.Lock()
++			until := end.Add(350 * time.Millisecond)
++			if until.After(w.h.bulkUntil) {
++				w.h.bulkUntil = until
++			}
++			w.h.mu.Unlock()
++		}
++	}
+ 	if w.done {
+ 		return
+ 	}
+@@ -161,3 +181,37 @@ func (w *webSample) read(start, end time.Time, n int) {
+ 		w.stalls = 0
+ 	}
+ }
++
++// preferQuietTie keeps the existing stream budget and rotation. A single
++// large transfer can queue a new handshake behind megabytes of ordered data.
++func (c *Client) preferQuietTie(all []abstractSession, first abstractSession, now time.Time) abstractSession {
++	y, ok := first.(*yamuxSession)
++	if !ok || !y.health.bulk(now) {
++		return first
++	}
++	load := c.streamCount(y)
++	if load == 0 {
++		return first
++	}
++	for _, s := range all {
++		p, ok := s.(*yamuxSession)
++		if !ok || p == y || c.streamCount(p) != load || p.health.bulk(now) {
++			continue
++		}
++		a, b := p.IdleRTT(now)
++		if min(a, b) > 150*time.Millisecond {
++			continue
++		}
++		stats := p.health.snapshot()
++		if (stats[0].repeated && now.Sub(stats[0].at) < freshFor) || (stats[1].repeated && now.Sub(stats[1].at) < freshFor) {
++			continue
++		}
++		return p
++	}
++	return first
++}
++func (h *sessionHealth) bulk(now time.Time) bool {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	return now.Before(h.bulkUntil)
++}

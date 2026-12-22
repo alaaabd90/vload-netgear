@@ -23,6 +23,10 @@
         {
           "file": "sing-mux-session-health.patch",
           "sha256": "42525d9e50aef4fa1406aa8a925204b9edb10445012f15440789979a494f5ada"
+        },
+        {
+          "file": "sing-mux-web-queue.patch",
+          "sha256": "d23306d775821335fe9b97b8a90761c502df27496723310eec67be89cd24ae95"
         }
       ]
     },
