@@ -1,4 +1,6 @@
-# vload-netgear 0.3.34
+# vload-netgear 0.3.34-dev.3
+
+This candidate ranks equally loaded Yamux sessions using idle latency, first payload timing and sustained download progress. It keeps the existing per-profile connection budget, padding and routing preferences. A slow radio or destination can still limit throughput.
 
 Router development branch using sing-box 1.14.10-vload. The About screen shows the application and engine versions. The dashboard keeps file imports and activation support. Phone-only controls and Quick Tiles have been removed.
 

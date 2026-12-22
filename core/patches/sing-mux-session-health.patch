@@ -1,0 +1,689 @@
+diff --git a/client.go b/client.go
+index 14d3b22..9775bf8 100644
+--- a/client.go
++++ b/client.go
+@@ -163,6 +163,9 @@ func (c *Client) DialContext(ctx context.Context, network string, destination M.
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if y, ok := stream.(*yamuxWrapStream); ok && y.health != nil && (destination.Port == 80 || destination.Port == 443) {
++			y.sample = newWebSample(y.health, destination.String())
++		}
+ 		conn := &clientConn{Conn: stream, destination: destination, remoteError: remoteError}
+ 		if c.protocol == ProtocolH2Mux || c.protocol == ProtocolYAMux {
+ 			return &clientConnWithCloseWrite{clientConn: conn}, nil
+@@ -241,7 +244,11 @@ func (c *Client) openStream(ctx context.Context, allowGrowthWait bool) (net.Conn
+ 		}
+ 	}
+ 	if yamuxStream, ok := stream.(*yamux.Stream); ok {
+-		return &yamuxWrapStream{Stream: yamuxStream, onClose: onClose}, remoteError, nil
++		w := &yamuxWrapStream{Stream: yamuxStream, onClose: onClose}
++		if y, ok := session.(*yamuxSession); ok && !c.brutal.Enabled {
++			w.health = &y.health
++		}
++		return w, remoteError, nil
+ 	}
+ 	if c.protocol == ProtocolH2Mux {
+ 		wrapped := newWrapStreamCloseWrite(stream)
+@@ -476,7 +483,13 @@ func (c *Client) availableSession() (abstractSession, bool) {
+ 		}
+ 		return nil, true
+ 	}
+-	session := common.MinBy(common.Filter(sessions, abstractSession.CanTakeNewRequest), c.streamCount)
++	eligible := common.Filter(sessions, abstractSession.CanTakeNewRequest)
++	session := common.MinBy(eligible, c.streamCount)
++	if c.protocol == ProtocolYAMux && len(eligible) >= 2 && session != nil {
++		now := time.Now()
++		session = c.preferHealthyTie(eligible, session, now)
++		session = c.preferProgress(eligible, session, now)
++	}
+ 	if session == nil {
+ 		return nil, true
+ 	}
+diff --git a/client_conn.go b/client_conn.go
+index d7904ec..c3ba198 100644
+--- a/client_conn.go
++++ b/client_conn.go
+@@ -65,6 +65,11 @@ func (c *clientConn) Write(b []byte) (n int, err error) {
+ 		return
+ 	}
+ 	buffer.Write(b)
++	// The first write can contain only the mux header. Later writes may
++	// bypass clientConn once WriterReplaceable returns true.
++	if y, ok := c.Conn.(*yamuxWrapStream); ok && y.sample != nil && len(b) == 0 {
++		y.sample.headerBytes = buffer.Len()
++	}
+ 	_, err = c.Conn.Write(buffer.Bytes())
+ 	if err != nil {
+ 		return
+diff --git a/client_rotation_real_test.go b/client_rotation_real_test.go
+index 336201d..e5bb390 100644
+--- a/client_rotation_real_test.go
++++ b/client_rotation_real_test.go
+@@ -29,7 +29,7 @@ func TestSequentialYamuxTransfersRotate(t *testing.T) {
+ 			t.Fatal(err)
+ 		}
+ 		defer remote.Close()
+-		sessions[i] = &yamuxSession{local}
++		sessions[i] = &yamuxSession{Session: local}
+ 		client.connections.PushBack(sessions[i])
+ 		go func(index int) {
+ 			for {
+diff --git a/health_trial_test.go b/health_trial_test.go
+new file mode 100644
+index 0000000..84fe8cf
+--- /dev/null
++++ b/health_trial_test.go
+@@ -0,0 +1,146 @@
++package mux
++
++import (
++	"bytes"
++	"context"
++	"github.com/hashicorp/yamux"
++	"io"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type healthWire struct {
++	net.Conn
++	slow atomic.Bool
++}
++
++func (w *healthWire) Write(p []byte) (int, error) {
++	if w.slow.Load() {
++		time.Sleep(180 * time.Millisecond)
++	}
++	return w.Conn.Write(p)
++}
++func TestHealthPadded24(t *testing.T) {
++	c := &Client{protocol: ProtocolYAMux, maxConnections: 24, minStreams: 4, padding: true}
++	defer c.Close()
++	cfg := yaMuxClientConfig()
++	cfg.EnableKeepAlive = false
++	payload := bytes.Repeat([]byte{47}, 32768)
++	var bodyDelay atomic.Bool
++	var sessions []*yamuxSession
++	var wires []*healthWire
++	for i := 0; i < 24; i++ {
++		a, b := net.Pipe()
++		w := &healthWire{Conn: b}
++		w.slow.Store(false)
++		wires = append(wires, w)
++		l, e := yamux.Client(newPaddingConn(a), cfg)
++		if e != nil {
++			t.Fatal(e)
++		}
++		r, e := yamux.Server(newPaddingConn(w), cfg)
++		if e != nil {
++			t.Fatal(e)
++		}
++		defer r.Close()
++		y := &yamuxSession{Session: l}
++		sessions = append(sessions, y)
++		c.connections.PushBack(y)
++		go func() {
++			for {
++				s, e := r.AcceptStream()
++				if e != nil {
++					return
++				}
++				s.SetDeadline(time.Now().Add(5 * time.Second))
++				if i == 0 && bodyDelay.Load() {
++					time.Sleep(180 * time.Millisecond)
++				}
++				s.Write(payload)
++				s.Close()
++			}
++		}()
++	}
++	first := sessions[0]
++	ping := func() {
++		for _, s := range sessions {
++			if _, e := s.Ping(); e != nil {
++				t.Fatal(e)
++			}
++		}
++	}
++	ping()
++	wires[0].slow.Store(true)
++	ping()
++	if s, _ := c.availableSession(); s != first {
++		t.Fatal("single spike")
++	}
++	ping()
++	if s, _ := c.availableSession(); s == first {
++		t.Fatal("repeated outlier ignored")
++	}
++	if c.preferHealthyTie([]abstractSession{first, sessions[1]}, first, time.Now()) != first {
++		t.Fatal("insufficient evidence")
++	}
++	if c.preferHealthyTie([]abstractSession{first, sessions[1], sessions[2]}, first, time.Now().Add(time.Minute)) != first {
++		t.Fatal("stale penalty")
++	}
++	c.reserved = make(map[abstractSession]int)
++	for _, s := range sessions[1:] {
++		c.reserved[s] = 1
++	}
++	if s, _ := c.availableSession(); s != first {
++		t.Fatal("load preference changed")
++	}
++	clear(c.reserved)
++	run := func(label string) {
++		used := map[*yamuxSession]int{}
++		start := time.Now()
++		for i := 0; i < 24; i++ {
++			s, _, e := c.openStream(context.Background(), true)
++			if e != nil {
++				t.Fatal(e)
++			}
++			for _, y := range sessions {
++				if y.NumStreams() > 0 {
++					used[y]++
++				}
++			}
++			s.SetDeadline(time.Now().Add(5 * time.Second))
++			data, e := io.ReadAll(s)
++			s.Close()
++			if e != nil || !bytes.Equal(data, payload) {
++				t.Fatal("corrupt payload", e)
++			}
++			deadline := time.Now().Add(3 * time.Second)
++			for _, y := range sessions {
++				for y.NumStreams() > 0 {
++					if time.Now().After(deadline) {
++						t.Fatal("drain")
++					}
++					time.Sleep(time.Millisecond)
++				}
++			}
++		}
++		t.Log(label, "sessions", len(used), "delayed path uses", used[first], "elapsed", time.Since(start))
++		if label == "avoid" && (used[first] != 0 || len(used) != 23) {
++			t.Fatal("bad distribution")
++		}
++		if (label == "recover" || label == "bodyOnly") && len(used) != 24 {
++			t.Fatal("no recovery")
++		}
++	}
++	run("avoid")
++	wires[0].slow.Store(false)
++	ping()
++	run("recover")
++	bodyDelay.Store(true)
++	ping()
++	ping()
++	run("bodyOnly")
++	if c.connections.Len() != 24 || !c.padding || c.maxConnections != 24 {
++		t.Fatal("configuration changed")
++	}
++}
+diff --git a/idle_health.go b/idle_health.go
+new file mode 100644
+index 0000000..39d2424
+--- /dev/null
++++ b/idle_health.go
+@@ -0,0 +1,44 @@
++package mux
++
++import (
++	"slices"
++	"time"
++)
++
++// Never alter pool growth or move existing streams. Only rank idle peers.
++func (c *Client) preferHealthyTie(all []abstractSession, first abstractSession, now time.Time) abstractSession {
++	y, ok := first.(*yamuxSession)
++	if !ok || c.streamCount(first) != 0 {
++		return first
++	}
++	a, b := y.IdleRTT(now)
++	if min(a, b) < 150*time.Millisecond {
++		return first
++	}
++	var values []time.Duration
++	for _, s := range all {
++		if p, ok := s.(*yamuxSession); ok && c.streamCount(s) == 0 {
++			prev, last := p.IdleRTT(now)
++			if min(prev, last) > 0 {
++				values = append(values, max(prev, last))
++			}
++		}
++	}
++	if len(values) < 3 {
++		return first
++	}
++	slices.Sort(values)
++	limit := max(150*time.Millisecond, 3*values[len(values)/2])
++	if min(a, b) <= limit {
++		return first
++	}
++	for _, s := range all {
++		if p, ok := s.(*yamuxSession); ok && c.streamCount(s) == 0 {
++			x, z := p.IdleRTT(now)
++			if min(x, z) > 0 && max(x, z) <= limit {
++				return s
++			}
++		}
++	}
++	return first
++}
+diff --git a/progress.go b/progress.go
+new file mode 100644
+index 0000000..bcb99b4
+--- /dev/null
++++ b/progress.go
+@@ -0,0 +1,163 @@
++package mux
++
++import (
++	"hash/maphash"
++	"sync"
++	"sync/atomic"
++	"time"
++)
++
++// Host keys never leave memory. Compare evidence only inside a single pool.
++var originSeed = maphash.MakeSeed()
++
++const freshFor = 30 * time.Second
++
++type evidence struct {
++	at                      time.Time
++	origin                  uint64
++	slow, repeated, diverse bool
++}
++type sessionHealth struct {
++	mu    sync.Mutex
++	stats [2]evidence // first payload and sustained progress
++}
++
++func (h *sessionHealth) note(kind int, now time.Time, origin uint64, slow bool) {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	old := h.stats[kind]
++	if now.Before(old.at) {
++		return
++	}
++	twice := slow && old.slow && now.Sub(old.at) < freshFor
++	h.stats[kind] = evidence{now, origin, slow, twice, twice && old.origin != origin}
++}
++func (h *sessionHealth) snapshot() [2]evidence {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	return h.stats
++}
++func (c *Client) preferProgress(all []abstractSession, first abstractSession, now time.Time) abstractSession {
++	y, ok := first.(*yamuxSession)
++	if !ok {
++		return first
++	}
++	stats := y.health.snapshot()
++	for kind, bad := range stats {
++		if !bad.repeated || now.Sub(bad.at) >= freshFor {
++			continue
++		}
++		load := c.streamCount(y)
++		for _, s := range all {
++			p, ok := s.(*yamuxSession)
++			if !ok || p == y || c.streamCount(p) != load {
++				continue
++			}
++			peer := p.health.snapshot()
++			good := peer[kind]
++			if good.slow || now.Sub(good.at) >= freshFor || (!bad.diverse && bad.origin != good.origin) {
++				continue
++			}
++			if other := peer[1-kind]; other.repeated && now.Sub(other.at) < freshFor {
++				continue
++			}
++			a, b := p.IdleRTT(now)
++			if min(a, b) > 150*time.Millisecond {
++				continue
++			}
++			return p
++		}
++	}
++	return first
++}
++
++type webSample struct {
++	headerBytes                       int
++	started                           atomic.Bool
++	mu                                sync.Mutex
++	h                                 *sessionHealth
++	origin                            uint64
++	sent, prev, headerStart           time.Time
++	header, first, done, reportedFast bool
++	bytes, stalls                     int
++	waiting                           time.Duration
++}
++
++func newWebSample(h *sessionHealth, dest string) *webSample {
++	return &webSample{h: h, origin: maphash.String(originSeed, dest)}
++}
++func (w *webSample) request(n int) {
++	if w.started.Load() {
++		return
++	}
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	if w.headerBytes > 0 {
++		n -= w.headerBytes
++		w.headerBytes = 0
++	}
++	if n > 0 && w.sent.IsZero() {
++		w.started.Store(true)
++		w.sent = time.Now()
++	}
++}
++
++// Only count blocked reads. The first byte on a successful stream is the
++// mux status, not a destination response. Never sample a stream twice per metric.
++func (w *webSample) read(start, end time.Time, n int) {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	if w.done {
++		return
++	}
++	if !w.header {
++		w.header = true
++		w.headerStart = start
++		w.prev = end
++		return
++	}
++	if !w.first {
++		w.first = true
++		if !w.sent.IsZero() && start.Sub(w.prev) < 100*time.Millisecond && !end.Before(w.sent) {
++			d := end.Sub(start)
++			if w.sent.After(start) {
++				d = end.Sub(w.sent)
++			} else if w.prev.After(w.sent) {
++				from := w.headerStart
++				if w.sent.After(from) {
++					from = w.sent
++				}
++				d += w.prev.Sub(from)
++			}
++			if d < 500*time.Millisecond || d >= 1200*time.Millisecond {
++				w.h.note(0, end, w.origin, d >= 1200*time.Millisecond)
++			}
++		}
++	}
++	if start.Sub(w.prev) > 150*time.Millisecond {
++		w.bytes = 0
++		w.waiting = 0
++		w.stalls = 0
++	}
++	w.prev = end
++	if w.bytes >= 64<<10 {
++		d := end.Sub(start)
++		w.waiting += d
++		if d >= 750*time.Millisecond {
++			w.stalls++
++		}
++	}
++	w.bytes += n
++	if w.stalls >= 2 || (w.bytes >= 1<<20 && w.waiting >= 1500*time.Millisecond) {
++		w.h.note(1, end, w.origin, true)
++		w.done = true
++	} else if w.bytes >= 2<<20 {
++		if !w.reportedFast && w.waiting < 500*time.Millisecond {
++			w.reportedFast = true
++			w.h.note(1, end, w.origin, false)
++		}
++		w.bytes = 64 << 10
++		w.waiting = 0
++		w.stalls = 0
++	}
++}
+diff --git a/progress_test.go b/progress_test.go
+new file mode 100644
+index 0000000..031b46c
+--- /dev/null
++++ b/progress_test.go
+@@ -0,0 +1,179 @@
++package mux
++
++import (
++	"context"
++	"github.com/hashicorp/yamux"
++	M "github.com/sagernet/sing/common/metadata"
++	"hash/maphash"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestProgressRealPaddedPool(t *testing.T) {
++	for _, body := range []bool{false, true} {
++		t.Run(map[bool]string{false: "first", true: "stalls"}[body], func(t *testing.T) { testPaddedPool(t, body) })
++	}
++}
++func testPaddedPool(t *testing.T, body bool) {
++	c, err := NewClient(Options{Protocol: "yamux", MaxConnections: 24, Padding: true})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Close()
++	pool := c.trafficPools[0]
++	if pool.maxConnections != 4 || c.trafficPools[1].maxConnections != 20 || !pool.padding || !c.trafficPools[1].padding {
++		t.Fatal("budget or padding")
++	}
++	cfg := yaMuxClientConfig()
++	cfg.EnableKeepAlive = false
++	var peers []*yamuxSession
++	for i := 0; i < 4; i++ {
++		a, b := net.Pipe()
++		l, e := yamux.Client(newPaddingConn(a), cfg)
++		if e != nil {
++			t.Fatal(e)
++		}
++		r, e := yamux.Server(newPaddingConn(b), cfg)
++		if e != nil {
++			t.Fatal(e)
++		}
++		defer r.Close()
++		y := &yamuxSession{Session: l}
++		peers = append(peers, y)
++		pool.connections.PushBack(y)
++		go func() {
++			for {
++				s, e := r.AcceptStream()
++				if e != nil {
++					return
++				}
++				s.SetDeadline(time.Now().Add(10 * time.Second))
++				if _, e := ReadStreamRequest(s); e != nil {
++					s.Close()
++					return
++				}
++				var one [1]byte
++				if _, e := io.ReadFull(s, one[:]); e != nil {
++					s.Close()
++					return
++				}
++				s.Write([]byte{statusSuccess})
++				if i == 0 && !body {
++					time.Sleep(1300 * time.Millisecond)
++				}
++				s.Write([]byte{byte(i)})
++				if body {
++					chunk := make([]byte, 128<<10)
++					for j := 0; j < 17; j++ {
++						if i == 0 && (j == 2 || j == 4) {
++							time.Sleep(810 * time.Millisecond)
++						}
++						if _, err := s.Write(chunk); err != nil {
++							return
++						}
++					}
++				}
++				s.Close()
++			}
++		}()
++	}
++	for j, want := range []byte{0, 1, 2, 3, 0, 1, 2, 3, 1} {
++		conn, e := c.DialContext(context.Background(), "tcp", M.ParseSocksaddr("example.org:443"))
++		if e != nil {
++			t.Fatal(e)
++		}
++		conn.SetDeadline(time.Now().Add(5 * time.Second))
++		if j%2 == 0 {
++			if _, e = conn.Write(nil); e != nil {
++				t.Fatal(e)
++			}
++		}
++		if _, e = conn.Write([]byte{1}); e != nil {
++			t.Fatal(e)
++		}
++		var one [1]byte
++		_, e = io.ReadFull(conn, one[:])
++		if body {
++			got, e := io.Copy(io.Discard, conn)
++			if e != nil || got != 17*(128<<10) {
++				t.Fatal("payload", got, e)
++			}
++		}
++		conn.Close()
++		if e != nil || one[0] != want {
++			t.Fatalf("stream %d got %d want %d error %v", j, one[0], want, e)
++		}
++	}
++	k := 0
++	if body {
++		k = 1
++	}
++	if !peers[0].health.snapshot()[k].repeated {
++		t.Fatal("payload delay missed")
++	}
++	if pool.connections.Len() != 4 {
++		t.Fatal("disconnected")
++	}
++}
++
++func TestProgressEvidence(t *testing.T) {
++	c := &Client{}
++	a, b := &yamuxSession{Session: new(yamux.Session)}, &yamuxSession{Session: new(yamux.Session)}
++	all := []abstractSession{a, b}
++	now := time.Now()
++	check := func(want abstractSession) {
++		t.Helper()
++		if got := c.preferProgress(all, a, now); got != want {
++			t.Fatal("unexpected selection")
++		}
++	}
++	for i := 0; i < 2; i++ {
++		w := newWebSample(&a.health, "one")
++		w.sent = now
++		w.read(now, now, 1)
++		w.read(now, now, 65536)
++		for j := 0; j < 2; j++ {
++			start := now
++			now = now.Add(800 * time.Millisecond)
++			w.read(start, now, 4096)
++		}
++		if i == 0 && a.health.snapshot()[1].repeated {
++			t.Fatal("one stream counted twice")
++		}
++	}
++	check(a)
++	b.health.note(1, now, maphash.String(originSeed, "other"), false)
++	check(a)
++	b.health.note(1, now, maphash.String(originSeed, "one"), false)
++	check(b)
++	c.reserved = map[abstractSession]int{b: 1}
++	check(a)
++	clear(c.reserved)
++	now = now.Add(freshFor)
++	check(a)
++}
++func TestProgressConsumerAndDownload(t *testing.T) {
++	for _, consumer := range []bool{true, false} {
++		h := new(sessionHealth)
++		w := newWebSample(h, "one")
++		now := time.Now()
++		w.sent = now
++		now = now.Add(2 * time.Second)
++		w.read(now, now, 1)
++		w.read(now, now, 65536)
++		for i := 0; i < 32; i++ {
++			start := now
++			now = now.Add(110 * time.Millisecond)
++			if consumer {
++				start = now
++			}
++			w.read(start, now, 65536)
++		}
++		v := h.snapshot()
++		if v[0].slow || v[1].at.IsZero() || v[1].slow == consumer {
++			t.Fatal(consumer, v)
++		}
++	}
++}
+diff --git a/session.go b/session.go
+index c22a0a2..bb2d1f8 100644
+--- a/session.go
++++ b/session.go
+@@ -42,7 +42,7 @@ func newClientSession(conn net.Conn, protocol byte) (abstractSession, error) {
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		return &yamuxSession{client}, nil
++		return &yamuxSession{Session: client}, nil
+ 	default:
+ 		return nil, E.New("unexpected protocol ", protocol)
+ 	}
+@@ -64,7 +64,7 @@ func newServerSession(conn net.Conn, protocol byte) (abstractSession, error) {
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		return &yamuxSession{client}, nil
++		return &yamuxSession{Session: client}, nil
+ 	default:
+ 		return nil, E.New("unexpected protocol ", protocol)
+ 	}
+@@ -95,6 +95,7 @@ func (s *smuxSession) CanTakeNewRequest() bool {
+ }
+ 
+ type yamuxSession struct {
++	health sessionHealth
+ 	*yamux.Session
+ }
+ 
+@@ -103,6 +104,8 @@ func (y *yamuxSession) CanTakeNewRequest() bool {
+ }
+ 
+ type yamuxWrapStream struct {
++	health *sessionHealth
++	sample *webSample
+ 	*yamux.Stream
+ 	closeOnce sync.Once
+ 	onClose   func()
+@@ -117,11 +120,22 @@ func (w *yamuxWrapStream) Close() error {
+ }
+ 
+ func (w *yamuxWrapStream) Read(p []byte) (n int, err error) {
++	if w.sample != nil && len(p) > 0 {
++		start := time.Now()
++		n, err = w.Stream.Read(p)
++		if n > 0 {
++			w.sample.read(start, time.Now(), n)
++		}
++		return n, wrapError(err)
++	}
+ 	n, err = w.Stream.Read(p)
+ 	return n, wrapError(err)
+ }
+ 
+ func (w *yamuxWrapStream) Write(p []byte) (n int, err error) {
++	if w.sample != nil && len(p) > 0 {
++		w.sample.request(len(p))
++	}
+ 	n, err = w.Stream.Write(p)
+ 	return n, wrapError(err)
+ }

@@ -19,6 +19,10 @@
         {
           "file": "sing-mux-windows-1.14.9.patch",
           "sha256": "969ba4095eccefd78301e9cd39c129ee19d26bc6c0de9854346b77a3b01fe5db"
+        },
+        {
+          "file": "sing-mux-session-health.patch",
+          "sha256": "42525d9e50aef4fa1406aa8a925204b9edb10445012f15440789979a494f5ada"
         }
       ]
     },
@@ -67,6 +71,10 @@
         {
           "file": "yamux-rtt-drain-probe.patch",
           "sha256": "c7654abcf97a62975b27c9cfcbbe8a41c81dd288567c7df5b70e76146ce43c76"
+        },
+        {
+          "file": "yamux-session-health.patch",
+          "sha256": "339015b068e9edbb9e702b9e23ffb0611df7f335e92c5d739194bcf6c2cbcdf0"
         }
       ]
     },

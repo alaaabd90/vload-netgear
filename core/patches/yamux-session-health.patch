@@ -1,0 +1,77 @@
+diff --git a/idle_health.go b/idle_health.go
+new file mode 100644
+index 0000000..d8e751b
+--- /dev/null
++++ b/idle_health.go
+@@ -0,0 +1,40 @@
++package yamux
++
++import "time"
++
++type idleSamples struct {
++	at         time.Time
++	prev, last time.Duration
++}
++
++const idleExpiry = 36 * time.Second
++
++func (s *Session) noteIdleRTT(now time.Time, rtt time.Duration) {
++	if rtt == 0 {
++		rtt = time.Nanosecond
++	}
++	for {
++		old := s.pathSamples.Load()
++		next := &idleSamples{at: now, last: rtt}
++		if old != nil {
++			if now.Before(old.at) {
++				return
++			}
++			if now.Sub(old.at) < idleExpiry {
++				next.prev = old.last
++			}
++		}
++		if s.pathSamples.CompareAndSwap(old, next) {
++			return
++		}
++	}
++}
++
++// IdleRTT returns two recent measurements without generating traffic.
++func (s *Session) IdleRTT(now time.Time) (time.Duration, time.Duration) {
++	v := s.pathSamples.Load()
++	if v == nil || now.Sub(v.at) >= idleExpiry {
++		return 0, 0
++	}
++	return v.prev, v.last
++}
+diff --git a/session.go b/session.go
+index e068831..9c6a275 100644
+--- a/session.go
++++ b/session.go
+@@ -58,9 +58,10 @@ type Session struct {
+ 	bufRead *bufio.Reader
+ 
+ 	// pings is used to track inflight pings
+-	pings    map[uint32]chan struct{}
+-	pingID   uint32
+-	pingLock sync.Mutex
++	pings       map[uint32]chan struct{}
++	pingID      uint32
++	pingLock    sync.Mutex
++	pathSamples atomic.Pointer[idleSamples]
+ 
+ 	// streams maps a stream id to a stream, and inflight has an entry
+ 	// for any outgoing stream that has not yet been established. Both are
+@@ -418,7 +419,11 @@ func (s *Session) ping(probing bool, timeout time.Duration) (time.Duration, erro
+ 	const quietProbeBytes = uint64(initialStreamWindow) + 64*1024
+ 	quiet := s.receivedBytes.Load()-receivedBefore <= quietProbeBytes && s.sentDataBytes.Load()-sentBefore <= quietProbeBytes
+ 	if !probing {
+-		s.observePathRTT(rtt, idle && s.NumStreams() == 0, quiet)
++		idle = idle && s.NumStreams() == 0
++		if idle && quiet {
++			s.noteIdleRTT(time.Now(), rtt)
++		}
++		s.observePathRTT(rtt, idle, quiet)
+ 		s.maybeProbeRTT(rtt, quiet)
+ 	}
+ 	return rtt, nil
