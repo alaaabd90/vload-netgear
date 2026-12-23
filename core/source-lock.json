@@ -27,6 +27,10 @@
         {
           "file": "sing-mux-web-queue.patch",
           "sha256": "d23306d775821335fe9b97b8a90761c502df27496723310eec67be89cd24ae95"
+        },
+        {
+          "file": "sing-mux-late-web.patch",
+          "sha256": "50a047242e8b7999c7a4c9b361bf93445c465f8f5919ee330cbf4c35ea246092"
         }
       ]
     },

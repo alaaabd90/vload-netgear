@@ -1,0 +1,60 @@
+--- a/client.go
++++ b/client.go
+@@ -403,7 +403,10 @@
+ 	if threshold < 8 {
+ 		threshold = 8
+ 	}
+-	if !allow || session.NumStreams()+int(c.opening.Load()) < threshold || c.growthWait == 0 {
++	// Already-open streams are not a burst of new requests. A late page
++	// or segment should reuse a ready tunnel while the new dial continues.
++	opening := int(c.opening.Load())
++	if !allow || (opening > 0 && opening < 4) || session.NumStreams()+opening < threshold || c.growthWait == 0 {
+ 		return false
+ 	}
+ 	// A fixed short wait crowds streams onto the first tunnel when TLS/SNI
+--- /dev/null
++++ b/client_late_web_test.go
+@@ -0,0 +1,43 @@
++package mux
++
++import (
++	"context"
++	M "github.com/sagernet/sing/common/metadata"
++	"testing"
++	"time"
++)
++
++// One new page or video request while earlier HTTPS streams remain open.
++// A slow speculative handshake must not hold the new request for seconds.
++func TestLateHTTPSDuringGrowth(t *testing.T) {
++	for _, n := range []int{7, 8, 16} {
++		d := &stalledPoolDialer{started: make(chan struct{})}
++		c, err := NewClient(Options{Dialer: d, Protocol: "yamux", MaxConnections: 24, MinStreams: 4, Padding: true})
++		if err != nil {
++			t.Fatal(err)
++		}
++		dest := M.ParseSocksaddr("example.com:443")
++		p := c.trafficClient(dest)
++		p.setupDuration.Store(int64(time.Second))
++		p.connections.PushBack(&streamingPoolSession{streams: n})
++		ctx, cancel := context.WithTimeout(context.Background(), 2600*time.Millisecond)
++		start := time.Now()
++		conn, err := c.DialContext(ctx, "tcp", dest)
++		elapsed := time.Since(start)
++		if err != nil {
++			t.Fatal(err)
++		}
++		conn.Close()
++		select {
++		case <-d.started:
++		case <-time.After(time.Second):
++			t.Fatal("background dial missing")
++		}
++		cancel()
++		c.Reset()
++		t.Logf("active=%d wait=%v", n, elapsed)
++		if elapsed > 150*time.Millisecond {
++			t.Errorf("speculative growth delayed an isolated request")
++		}
++	}
++}
