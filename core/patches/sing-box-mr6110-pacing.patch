@@ -1,0 +1,201 @@
+--- a/route/conn.go
++++ b/route/conn.go
+@@ -305,7 +305,7 @@
+ }
+ 
+ func (m *ConnectionManager) connectionCopy(ctx context.Context, source net.Conn, destination net.Conn, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc) {
+-	_, err := bufio.CopyWithIncreateBuffer(destination, source, bufio.DefaultIncreaseBufferAfter, bufio.DefaultBatchSize)
++	_, err := bufio.CopyRouterTCP(destination, source, bufio.DefaultIncreaseBufferAfter, bufio.DefaultBatchSize, bulkCounter(ctx))
+ 	m.finishConnectionCopy(ctx, source, destination, err, direction, done, onClose)
+ }
+ 
+--- /dev/null
++++ b/route/vload_fair.go
+@@ -0,0 +1,159 @@
++package route
++
++import (
++	"context"
++	"os"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++)
++
++// Shared by the two directions of all bulk TCP connections. No polling when idle.
++type cpuPacer struct {
++	mu             sync.Mutex
++	at, next, last time.Time
++	total, idle    uint64
++	bytes, rate    int64
++}
++
++var routerLoad cpuPacer
++
++func cpuTicks(line string) (uint64, uint64, bool) {
++	fields := strings.Fields(line)
++	if len(fields) < 9 || fields[0] != "cpu" {
++		return 0, 0, false
++	}
++	var total, idle uint64
++	for i := 1; i <= 8; i++ {
++		v, err := strconv.ParseUint(fields[i], 10, 64)
++		if err != nil {
++			return 0, 0, false
++		}
++		total += v
++		if i == 4 || i == 5 {
++			idle += v
++		}
++	}
++	return total, idle, true
++}
++func paceRate(rate, actual int64, busy uint64) int64 {
++	if busy >= 90 && actual > 1000000 {
++		if rate == 0 {
++			return actual * 9 / 10
++		}
++		if actual < rate/2 {
++			return actual * 11 / 10
++		}
++		return max(1000000, rate*92/100)
++	}
++	if busy < 80 && rate > 0 {
++		if rate >= 125000000 {
++			return 0
++		}
++		if busy < 60 {
++			return rate + rate/2
++		}
++		return rate + rate/8
++	}
++	return rate
++}
++func (p *cpuPacer) reserve(n int64) time.Duration {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	now := time.Now()
++	if now.Sub(p.last) > 2*time.Second && now.After(p.next) {
++		p.rate = 0
++		p.next = now
++		p.at = time.Time{}
++		p.bytes = 0
++	}
++	p.last = now
++	p.bytes += n
++	elapsed := now.Sub(p.at)
++	if elapsed >= 400*time.Millisecond {
++		raw, err := os.ReadFile("/proc/stat")
++		line, _, _ := strings.Cut(string(raw), "\n")
++		t, i, ok := cpuTicks(line)
++		if err != nil || !ok {
++			p.rate = 0
++			p.next = now
++			p.at = time.Time{}
++			p.bytes = 0
++			return 0
++		}
++		if p.total != 0 && !p.at.IsZero() && t > p.total && i >= p.idle && i-p.idle <= t-p.total {
++			busy := 100 - 100*(i-p.idle)/(t-p.total)
++			actual := p.bytes * int64(time.Second) / int64(elapsed)
++			p.rate = paceRate(p.rate, actual, busy)
++		}
++		p.total = t
++		p.idle = i
++		p.at = now
++		p.bytes = 0
++	}
++	if p.rate == 0 {
++		return 0
++	}
++	if p.next.Before(now.Add(-20 * time.Millisecond)) {
++		p.next = now.Add(-20 * time.Millisecond)
++	}
++	// Keep every stream's byte cost. Clipping the shared deadline lets
++	// concurrent large Yamux reads exceed the aggregate budget.
++	p.next = p.next.Add(time.Duration(n * int64(time.Second) / p.rate))
++	return p.next.Sub(now)
++}
++func bulkCounter(ctx context.Context) func(int64) {
++	var seen int64
++	var enabled bool
++	var nextCheck int64 = 65536
++	return func(n int64) {
++		if n <= 0 {
++			return
++		}
++		seen += n
++		if seen < 65536 {
++			return
++		}
++		// Skip shared locks, timing and procfs in throughput mode.
++		if seen >= nextCheck {
++			_, err := os.Stat("/run/vload-pacing-on")
++			enabled = err == nil
++			nextCheck = seen + 1048576
++		}
++		if !enabled {
++			return
++		}
++		wait := routerLoad.reserve(n)
++		if wait < 10*time.Millisecond {
++			return
++		}
++		// Limit each sleep, not the aggregate reservation.
++		deadline := time.Now().Add(wait)
++		timer := time.NewTimer(min(wait, 250*time.Millisecond))
++		defer timer.Stop()
++		for {
++			select {
++			case <-ctx.Done():
++				return
++			case <-timer.C:
++			}
++			remaining := time.Until(deadline)
++			if remaining <= 0 {
++				return
++			}
++			if _, err := os.Stat("/run/vload-pacing-on"); err != nil {
++				enabled = false
++				nextCheck = seen
++				routerLoad.mu.Lock()
++				routerLoad.rate = 0
++				routerLoad.next = time.Time{}
++				routerLoad.at = time.Time{}
++				routerLoad.bytes = 0
++				routerLoad.mu.Unlock()
++				return
++			}
++			timer.Reset(min(remaining, 250*time.Millisecond))
++		}
++	}
++}
+--- /dev/null
++++ b/route/vload_fair_test.go
+@@ -0,0 +1,25 @@
++package route
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestCharge(t *testing.T) {
++	for _, size := range []int64{16384, 32768, 65535} {
++		for _, streams := range []int{1, 8, 16, 32} {
++			now := time.Now()
++			p := cpuPacer{rate: 1000000, at: now, last: now, next: now}
++			var w sync.WaitGroup
++			for i := 0; i < streams; i++ {
++				w.Add(1)
++				go func() { defer w.Done(); p.reserve(size) }()
++			}
++			w.Wait()
++			if p.next.Sub(now) != time.Duration(int64(streams)*size)*time.Microsecond {
++				t.Fatal(streams, size, p.next.Sub(now))
++			}
++		}
++	}
++}

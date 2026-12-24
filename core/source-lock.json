@@ -9,6 +9,10 @@
         {
           "file": "sing-box-windows-1.14.10.patch",
           "sha256": "dfa954ecc8204899fd0ff91c7992edec10d7cd8f0b27fdab2aff1ea5c48a5a98"
+        },
+        {
+          "file": "sing-box-mr6110-pacing.patch",
+          "sha256": "b247891a4ac49c3bd4fce03e3c780459f36e0cfede720f7029788930ee11c7f0"
         }
       ]
     },
@@ -31,6 +35,10 @@
         {
           "file": "sing-mux-late-web.patch",
           "sha256": "50a047242e8b7999c7a4c9b361bf93445c465f8f5919ee330cbf4c35ea246092"
+        },
+        {
+          "file": "sing-mux-tcp-close.patch",
+          "sha256": "d719123364df26bb61eaf04045208bcdce64256c027c2409934f4578f20ffbdc"
         }
       ]
     },
@@ -83,13 +91,22 @@
         {
           "file": "yamux-session-health.patch",
           "sha256": "339015b068e9edbb9e702b9e23ffb0611df7f335e92c5d739194bcf6c2cbcdf0"
+        },
+        {
+          "file": "yamux-tcp-close.patch",
+          "sha256": "b13f9ab919e7ef5501a4d873ecc0418614f4beceef0fd156a7dd96310740c6e1"
         }
       ]
     },
     "sing-runtime": {
       "commit": "7151e5119da691e588cb169dac6ecf4a45c4fc5f",
       "url": "https://github.com/sagernet/sing.git",
-      "patches": []
+      "patches": [
+        {
+          "file": "sing-runtime-mr6110-pacing.patch",
+          "sha256": "60a83cbaa7cbb318de5c2c66e53093595e0c9b3225a28aacab911b8ec46a722d"
+        }
+      ]
     }
   }
 }

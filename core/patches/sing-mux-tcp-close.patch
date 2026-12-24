@@ -1,0 +1,51 @@
+--- a/client.go
++++ b/client.go
+@@ -163,6 +163,9 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if y, ok := stream.(*yamuxWrapStream); ok {
++			y.Stream.DrainBeforePeerReset()
++		}
+ 		if y, ok := stream.(*yamuxWrapStream); ok && y.health != nil && (destination.Port == 80 || destination.Port == 443) {
+ 			y.sample = newWebSample(y.health, destination.String())
+ 		}
+--- a/server.go
++++ b/server.go
+@@ -161,11 +161,15 @@
+ 			return nil
+ 		}
+ 		s.logger.InfoContext(ctx, "inbound multiplex connection to ", destination)
++		var routed net.Conn = conn
++		if y, ok := stream.(*yamuxWrapStream); ok {
++			routed = &yamuxServerTCP{serverConn: conn, stream: y}
++		}
+ 		if s.handler != nil {
+ 			//nolint:staticcheck
+-			s.handler.NewConnection(ctx, conn, M.Metadata{Source: source, Destination: destination})
++			s.handler.NewConnection(ctx, routed, M.Metadata{Source: source, Destination: destination})
+ 		} else {
+-			s.handlerEx.NewConnectionEx(ctx, conn, source, destination, nil)
++			s.handlerEx.NewConnectionEx(ctx, routed, source, destination, nil)
+ 		}
+ 	} else {
+ 		var packetConn N.PacketConn
+@@ -185,3 +189,18 @@
+ 	}
+ 	return nil
+ }
++
++// Expose FIN to the relay on clean TCP EOF. Keep full Close for aborts.
++type yamuxServerTCP struct {
++	*serverConn
++	stream *yamuxWrapStream
++}
++
++func (c *yamuxServerTCP) CloseWrite() error {
++	if !c.responseWritten {
++		if _, err := c.Write(nil); err != nil {
++			return err
++		}
++	}
++	return c.stream.CloseWrite()
++}

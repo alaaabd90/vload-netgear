@@ -1,0 +1,22 @@
+--- a/common/bufio/copy.go
++++ b/common/bufio/copy.go
+@@ -25,6 +25,9 @@
+ }
+ 
+ func CopyWithIncreateBuffer(destination io.Writer, source io.Reader, increaseBufferAfter int64, batchSize int) (n int64, err error) {
++	return CopyRouterTCP(destination, source, increaseBufferAfter, batchSize, nil)
++}
++func CopyRouterTCP(destination io.Writer, source io.Reader, increaseBufferAfter int64, batchSize int, counter N.CountFunc) (n int64, err error) {
+ 	if source == nil {
+ 		return 0, E.New("nil reader")
+ 	} else if destination == nil {
+@@ -32,6 +35,9 @@
+ 	}
+ 	originSource := source
+ 	var readCounters, writeCounters []N.CountFunc
++	if counter != nil {
++		writeCounters = []N.CountFunc{counter}
++	}
+ 	for {
+ 		source, readCounters = N.UnwrapCountReader(source, readCounters)
+ 		destination, writeCounters = N.UnwrapCountWriter(destination, writeCounters)

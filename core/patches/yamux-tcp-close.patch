@@ -1,0 +1,112 @@
+--- a/stream.go
++++ b/stream.go
+@@ -34,8 +34,10 @@
+ 	id      uint32
+ 	session *Session
+ 
+-	state     streamState
+-	stateLock sync.Mutex
++	state          streamState
++	stateLock      sync.Mutex
++	drainPeerReset bool // guarded by stateLock, opt-in for TCP clients
++	peerReset      bool
+ 
+ 	recvBuf              *bytes.Buffer
+ 	recvLock             sync.Mutex
+@@ -121,6 +123,14 @@
+ 	return s.id
+ }
+ 
++// DrainBeforePeerReset preserves data preceding a legacy peer RST.
++// Local cancellation is still immediate. Never convert a reset into clean EOF.
++func (s *Stream) DrainBeforePeerReset() {
++	s.stateLock.Lock()
++	s.drainPeerReset = true
++	s.stateLock.Unlock()
++}
++
+ // Read is used to read from the stream
+ func (s *Stream) Read(b []byte) (n int, err error) {
+ 	defer asyncNotify(s.recvNotifyCh)
+@@ -142,7 +152,19 @@
+ 		}
+ 		s.recvLock.Unlock()
+ 	case streamReset:
++		drain := s.peerReset && s.drainPeerReset
+ 		s.stateLock.Unlock()
++		if drain {
++			// RST follows the payload on the session's single ordered reader.
++			// Return queued bytes without sending more window updates.
++			s.recvLock.Lock()
++			if s.recvBuf != nil && s.recvBuf.Len() > 0 {
++				n, _ := s.recvBuf.Read(b)
++				s.recvLock.Unlock()
++				return n, nil
++			}
++			s.recvLock.Unlock()
++		}
+ 		return 0, ErrConnectionReset
+ 	}
+ 	s.stateLock.Unlock()
+@@ -486,6 +508,7 @@
+ // this also stops the remote producer when an application cancels a transfer.
+ func (s *Stream) Reset() error {
+ 	s.stateLock.Lock()
++	s.drainPeerReset = false
+ 	if s.state == streamReset || s.state == streamClosed {
+ 		s.stateLock.Unlock()
+ 		return nil
+@@ -643,6 +666,7 @@
+ 		}
+ 	}
+ 	if flags&flagRST == flagRST {
++		s.peerReset = true
+ 		s.state = streamReset
+ 		closeStream = true
+ 		s.notifyWaiting()
+--- /dev/null
++++ b/vload_reset_test.go
+@@ -0,0 +1,43 @@
++package yamux
++
++import (
++	"bytes"
++	"io"
++	"sync"
++	"testing"
++)
++
++func TestVloadPeerResetDrain(t *testing.T) {
++	for _, peer := range []bool{false, true} {
++		for _, opt := range []bool{false, true} {
++			data := bytes.Repeat([]byte{1, 2, 3}, 32768)
++			s := &Stream{state: streamReset, peerReset: peer, recvBuf: bytes.NewBuffer(bytes.Clone(data))}
++			if opt {
++				s.DrainBeforePeerReset()
++			}
++			got, err := io.ReadAll(s)
++			if err != ErrConnectionReset {
++				t.Fatal(err)
++			}
++			if peer && opt {
++				if !bytes.Equal(got, data) {
++					t.Fatal(len(got))
++				}
++			} else if len(got) != 0 {
++				t.Fatal("unexpected drain")
++			}
++		}
++	}
++}
++func TestVloadCancelDuringDrain(t *testing.T) {
++	s := &Stream{state: streamReset, peerReset: true, recvBuf: bytes.NewBuffer(make([]byte, 8192))}
++	s.DrainBeforePeerReset()
++	var wg sync.WaitGroup
++	wg.Add(1)
++	go func() { defer wg.Done(); s.Read(make([]byte, 1)) }()
++	s.Reset()
++	wg.Wait()
++	if n, e := s.Read(make([]byte, 10)); n != 0 || e != ErrConnectionReset {
++		t.Fatal(n, e)
++	}
++}

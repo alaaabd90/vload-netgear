@@ -18,3 +18,9 @@ tags=with_conntrack,with_clash_api,with_quic,with_wireguard,with_utls,with_openv
 CGO_ENABLED=1 go build -buildvcs=false -mod=readonly -trimpath -tags="$tags" \
     -ldflags="-s -w -checklinkname=0 -linkmode external -extldflags -static-libgcc" \
     -o "$out/vload-netgear-core" ./cmd/sing-box
+
+# Reject the 0.3.34 regression where only the dashboard recognized pacing.
+for component in vload-netgear vload-netgear-core; do
+    LC_ALL=C grep -aFq '/run/vload-pacing-on' "$out/$component" || { echo "Missing TCP pacing marker in $component" >&2; exit 1; }
+done
+LC_ALL=C grep -aFq '/proc/stat' "$out/vload-netgear-core" || { echo "Missing CPU sampler" >&2; exit 1; }
