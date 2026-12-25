@@ -1,0 +1,10 @@
+[Unit]
+Description=MR5100 long-press power key
+After=systemd-udev-trigger.service
+[Service]
+Type=simple
+ExecStart=/opt/vload-netgear/m5-power-key
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

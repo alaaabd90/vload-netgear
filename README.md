@@ -1,15 +1,21 @@
-# vload-netgear 0.3.41
+# Vload for NETGEAR M5 and M6
 
 Yamux now delivers queued TCP bytes before reporting a peer reset. The relay can close its write side independently. Adaptive CPU pacing is restored for bulk TCP transfers. The firmware uses the Go core.
 
-**MR6110-1S4MES downloads**
+## MR5100-1Z1MES (M5)
+
+[Download the M5 CWE and checksums](https://github.com/alaaabd90/vload-netgear/releases/tag/v0.3.41-mr5100.1) ? [Compatibility and setup](mr5100/README.md)
+
+**Full passthrough is the M5 default on fresh installs.** Use the downstream MikroTik for VPN processing. Standalone M5 VPN connectivity remains unresolved on the tested SIM. Match the exact SKU and firmware baseline before flashing.
+
+## MR6110-1S4MES (M6) downloads
 
 - [0.3.41 firmware](https://github.com/alaaabd90/vload-netgear/releases/tag/v0.3.41) is for **MR6110-1S4MES only. Never use on MR5100.** The owner reported successful hardware tests in router VPN mode and passthrough to a MikroTik router. The generic package passed offline checks. Vendor signature, recovery and settings retention remain unverified. These tests do not establish flash safety on another device.
 - [0.3.36 firmware](https://github.com/alaaabd90/vload-netgear/releases/tag/v0.3.36) is the previous generic SPK with adaptive Yamux selection. The generic image generates a per-device HTTPS certificate on first boot, so the browser certificate changes on first migration. Physical boot, vendor acceptance and on-device performance remain separate hardware checks.
 - [0.3.34-dev.3 application components](https://github.com/alaaabd90/vload-netgear/releases/tag/v0.3.34-dev.3) are an older development archive, tested in ARM emulation only. **Do not flash the archive.**
 - [0.3.35 firmware](https://github.com/alaaabd90/vload-netgear/releases/tag/v0.3.35) is an older generic release.
 
-None of these downloads is for the MR5100.
+The MR6110 SPK and component packages are incompatible with the MR5100.
 
 This version ranks equally loaded Yamux sessions using idle latency, first payload timing and sustained download progress. It keeps the existing per-profile connection budget, padding and routing preferences. A slow radio or destination can still limit throughput.
 
@@ -46,7 +52,7 @@ Keep router state, customer profiles, account credentials and generated images o
 
 ## Release publishing
 
-For every Netgear firmware release, attach the reviewed generic MR6110-1S4MES .secc.spk to its matching GitHub release and verify the downloaded SHA-256. Repository visibility follows the owner's current instruction; the publisher records it and never changes it. Build from the clean stock tree with --device-tls. Exclude all saved profiles, examples, runtime state, credentials and management keys. Never publish personalized builds. Verify the extracted tree, headers, boot units, ARM startup, HTTPS and UI before recording reviewed_generic_sha256 in integration-audit.json. Use scripts/publish-spk.py with the reviewed build directory and numeric version. Do not mark the release complete until download verification succeeds.
+For every MR6110 firmware release, attach the reviewed generic MR6110-1S4MES .secc.spk to its matching GitHub release and verify the downloaded SHA-256. Repository visibility follows the owner's current instruction; the publisher records it and never changes it. Build from the clean stock tree with --device-tls. Exclude all saved profiles, examples, runtime state, credentials and management keys. Never publish personalized builds. Verify the extracted tree, headers, boot units, ARM startup, HTTPS and UI before recording reviewed_generic_sha256 in integration-audit.json. Use scripts/publish-spk.py with the reviewed build directory and numeric version. Do not mark the release complete until download verification succeeds.
 
 Use Python 3.11+, requests and Git Credential Manager. After review run `python scripts/publish-spk.py BUILD_DIRECTORY 0.3.41`. The generic SPK generates a self-signed HTTPS certificate per router in persistent storage. The browser certificate changes on first migration. Manual acceptance on hardware requires separate verification.
 

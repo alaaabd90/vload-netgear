@@ -1,0 +1,21 @@
+[Unit]
+Description=Vload Netgear MR5100 management and proxy
+Requires=mnt-userrw.mount
+After=mnt-userrw.mount QCMAP_Bootup.service network.target
+StartLimitIntervalSec=180
+StartLimitBurst=12
+
+[Service]
+Type=simple
+UMask=0077
+Environment=GOMEMLIMIT=96MiB
+Environment=GOMAXPROCS=1
+ExecStart=/opt/vload-netgear/run-manager.sh
+ExecStopPost=/opt/vload-netgear/router-network.sh stop
+KillMode=control-group
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
