@@ -1,5 +1,7 @@
 # Vload for NETGEAR M5 and M6
 
+The 0.3.42 source targets sing-box 1.14.11-vload. ARMv7 component tests passed under emulation. Existing firmware links below remain for the previous release. No new flashable image is included.
+
 Yamux now delivers queued TCP bytes before reporting a peer reset. The relay can close its write side independently. Adaptive CPU pacing is restored for bulk TCP transfers. The firmware uses the Go core.
 
 ## MR5100-1Z1MES (M5)

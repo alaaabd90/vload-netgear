@@ -1,3 +1,5 @@
+Current manager source targets 0.3.42-mr5100.1 and sing-box 1.14.11-vload. The published image below remains at 0.3.41-mr5100.1.
+
 # NETGEAR M5 MR5100-1Z1MES | 0.3.41-mr5100.1
 
 **Only for MR5100-1Z1MES with NTGX55_12.04.18.00 and PRI 23114767 04.05.** Never use this CWE on an MR6110, MR5200, or another SKU. This is a custom firmware image. Verify the model, firmware baseline and SHA-256 before use. Back up your settings and have a recovery plan. Maintain uninterrupted power during installation and provisioning.

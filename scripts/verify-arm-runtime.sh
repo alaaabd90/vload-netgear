@@ -24,7 +24,7 @@ export VLOAD_CHECK_LOG="$tmp/diagnostic"
 chmod 700 "$tmp/vload-netgear-core"
 touch "$VLOAD_CHECK_LOG"
 "$tmp/vload-netgear-core" version > "$tmp/version"
-grep -Fx 'sing-box version 1.14.10-vload' "$tmp/version"
+grep -Fx 'sing-box version 1.14.11-vload' "$tmp/version"
 for tag in with_gvisor with_naive_outbound with_wireguard; do
     grep -q "$tag" "$tmp/version"
 done

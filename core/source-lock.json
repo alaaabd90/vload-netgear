@@ -3,11 +3,11 @@
   "android_sni_reference": "d599de4027c7a02d16b001c368f1f8766b764909",
   "modules": {
     "sing-box": {
-      "commit": "5b7d940e4eb28ef801aaaf401ce757a08c02b505",
+      "commit": "a4680b4e9a74be08caa1239e1f01fc09e86016e2",
       "url": "https://github.com/alaaabd90/sing-box-vload.git",
       "patches": [
         {
-          "file": "sing-box-windows-1.14.10.patch",
+          "file": "sing-box-windows-1.14.11.patch",
           "sha256": "dfa954ecc8204899fd0ff91c7992edec10d7cd8f0b27fdab2aff1ea5c48a5a98"
         },
         {
@@ -17,7 +17,7 @@
       ]
     },
     "sing-mux": {
-      "commit": "da51a031cbf808628dfbbca11272440ab61ae4e3",
+      "commit": "6ab7c87ff8b6db195ffd97a4483f39f69e2914ac",
       "url": "https://github.com/alaaabd90/sing-mux-vload.git",
       "patches": [
         {
@@ -43,7 +43,7 @@
       ]
     },
     "sing-vmess": {
-      "commit": "f97239c0f17eb5f86b032be7631c423fd543227b",
+      "commit": "389585b06e6fe2c801c1209cdf9aba5aaa2b1198",
       "url": "https://github.com/sagernet/sing-vmess.git",
       "patches": [
         {
